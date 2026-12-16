@@ -8,13 +8,16 @@ import uuid
 
 from database.connection import database
 from services.provider_catalog import identity, variant_exists
-from tools.provider_identity import valid_voice_name
+from tools.provider_identity import same_voice, valid_voice_name
 
 
 def create(admin_id, payload):
     if (payload.get('content_type') not in ('movie', 'series') or not payload.get('title')
             or not str(payload.get('year', '')).isdigit() or len(payload['title']) > 180):
         raise ValueError('Укажите фильм/сериал, название и год.')
+    voice = payload.get('voice')
+    if 'voice' in payload and (not isinstance(voice, str) or not valid_voice_name(voice)):
+        raise ValueError('Название озвучки не подходит для кнопки меню источника.')
     with database.transaction():
         active = database.execute("SELECT id FROM ProviderBatches WHERE admin_id=? AND status IN ('prepared','queued','discovering','running','paused')",
                                   (admin_id,)).fetchone()
@@ -131,6 +134,7 @@ def plan(key, owner, token, payloads, error=None):
         for p in payloads:
             if (not isinstance(p, dict) or set(p) - {'metadata'} != {'title', 'query', 'year', 'content_type', 'season', 'episode', 'voice', 'quality'}
                     or any(p[k] != batch['payload'][k] for k in ('title', 'query', 'year', 'content_type'))
+                    or batch['payload'].get('voice') and not same_voice(p['voice'], batch['payload']['voice'])
                     or 'metadata' in p and p['metadata'] != batch['payload'].get('metadata')
                     or not valid_voice_name(p['voice']) or p['quality'] not in ('240p', '360p', '480p', '720p', '1080p', '1440p', '2160p')
                     or type(p['season']) is not int or type(p['episode']) is not int

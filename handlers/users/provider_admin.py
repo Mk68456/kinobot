@@ -30,7 +30,8 @@ async def show(message, batch):
               'complete': 'Завершено', 'review': 'Нужна проверка'}
     counts = batch['counts']
     await message.answer(f"{batch['payload']['title']} ({batch['payload']['year']})\n"
-                         f"{labels[batch['status']]}\n"
+                         + (f"Озвучка: {batch['payload']['voice']}\n" if batch['payload'].get('voice') else '')
+                         + f"{labels[batch['status']]}\n"
                          f"В плане: {sum(counts.values())}; готово: {counts.get('sent', 0)}; "
                          f"на проверке: {counts.get('review', 0)}.\n"
                          f"Уже были в каталоге/очереди: {batch['skipped']}.\n"
@@ -55,10 +56,12 @@ async def command(message):
             provider_catalog.link(int(match[1]), {'content_type': match[2], 'title': match[3], 'year': match[4]})
             await message.answer('Привязка сохранена. Новые варианты будут добавляться в эту карточку.')
         elif name == '/bulk_import':
-            match = re.fullmatch(r'(movie|series)\s+(.+?)\s+\(((?:19|20)\d{2})\)', args)
+            match = re.fullmatch(r'(movie|series)\s+(.+?)\s+\(((?:19|20)\d{2})\)\s*(?:\|\s*(.+))?', args)
             if not match:
-                raise ValueError('Пример: /bulk_import series Ричер (2022) или /bulk_import movie Джек Ричер (2012)')
+                raise ValueError('Пример: /bulk_import series Ричер (2022) или /bulk_import series Ведьмак (2019) | Кубик в Кубе')
             payload = {'content_type': match[1], 'title': match[2].strip(), 'query': match[2].strip(), 'year': match[3]}
+            if match[4]:
+                payload['voice'] = match[4].strip()
             from services.tmdb import search
             found = [c for c in await search(payload['title'], payload['content_type'])
                      if str(c.get('year')) == payload['year'] and c.get('title', '').casefold() == payload['title'].casefold()]
