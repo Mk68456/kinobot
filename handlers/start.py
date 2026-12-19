@@ -54,6 +54,11 @@ async def start_command_handler(message: types.Message, state):
                 await open_linked_movie(message.chat.id, user_id, number)
                 return
             await state.update_data(pending_movie=number)
+        view = re.fullmatch(r'vf_(new|random)_[1-9][0-9]{0,6}', payload)
+        if view:
+            from handlers.users.viewer_features import open_shared_feed
+            await open_shared_feed(message, state, view[1])
+            return
         stage = "send_welcome"
         logger.info("START sending welcome user=%s subscribed=%s", user_id, subscribed)
         await send_welcome(bot, message.chat.id, subscribed=subscribed)

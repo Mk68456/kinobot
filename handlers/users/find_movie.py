@@ -512,6 +512,22 @@ def _build_pick_markup(code, movie_info, user_id):
                 callback_data=f"wp:f:{code}:{int(not watched)}:c:0",
             )
         )
+    from database import wishlist
+    if wishlist.has(user_id, code):
+        pick_markup.add(types.InlineKeyboardButton(
+            "💔 Убрать из желаемого", callback_data=f"vf:wish:{code}:0"))
+    else:
+        pick_markup.add(types.InlineKeyboardButton(
+            "❤️ В желаемое", callback_data=f"vf:wish:{code}:1"))
+    reaction = wishlist.feedback_state(user_id, code)
+    for value, label in (("liked", "👍 Нравится"), ("disliked", "👎 Не нравится")):
+        selected = reaction == value
+        pick_markup.add(types.InlineKeyboardButton(
+            f"{label} · снять отметку" if selected else label,
+            callback_data=f"vf:fb:{code}:{'none' if selected else value}",
+        ))
+    pick_markup.add(types.InlineKeyboardButton(
+        "🧭 Похожее", callback_data=f"vf:similar:{code}"))
     if get_torrents_by_movie(code):
         pick_markup.add(
             types.InlineKeyboardButton(text="📁 Torrent-файлы", callback_data=f"movtorrents_{code}")

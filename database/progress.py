@@ -139,6 +139,20 @@ def series_stats(page=0, limit=10, user_id=None):
     ).fetchall()
 
 
+def user_series(user_id, page=0, limit=10):
+    """Сериалы, где зритель отметил хотя бы одну серию: (номер, название, серии, всего)."""
+    return database.execute(
+        """SELECT m.movie_number,m.movie_title,COUNT(p.episode_id),COUNT(s.id)
+        FROM Movies m JOIN MovieCategories c ON c.movie_number=m.movie_number
+        JOIN MovieSubcategories s ON s.category_id=c.id
+        LEFT JOIN EpisodeProgress p ON p.episode_id=s.id AND p.user_id=?
+        WHERE m.content_type='series' GROUP BY m.movie_number
+        HAVING COUNT(p.episode_id)>0
+        ORDER BY MAX(p.watched_at) DESC,m.movie_number DESC LIMIT ? OFFSET ?""",
+        (user_id, limit, max(0, page) * limit),
+    ).fetchall()
+
+
 def user_episodes(user_id, movie_number, page=0, limit=10):
     return database.execute(
         """SELECT c.name,s.name,p.watched_at FROM EpisodeProgress p

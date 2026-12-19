@@ -33,20 +33,31 @@ async def errors(request, handler):
         if isinstance(error, (SeriesVariantConflict, EpisodeMergeConflict)):
             payload['conflicts'] = error.conflicts
         response = web.json_response(payload, status=400)
+    except web.HTTPRedirection as redirect:
+        response = web.Response(status=redirect.status, headers=redirect.headers)
     except web.HTTPException as error:
         response = web.json_response({"error": error.reason}, status=error.status)
     except Exception:
         logger.exception("Web request failed: %s", request.path)
         response = web.json_response({"error": "Ошибка сервера. Данные черновика сохранены."}, status=500)
-    response.headers.update(
-        {
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-            "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        }
-    )
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    }
+    if request.path == "/tma" or request.path.startswith("/tma/"):
+        # Мини-приложение живёт во фрейме клиента Telegram и анимирует inline-стилями.
+        headers.pop("X-Frame-Options")
+        headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob: https:; connect-src 'self'; "
+            + "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org; "
+            + "base-uri 'none'; form-action 'self'"
+        )
+    for name, value in headers.items():
+        response.headers.setdefault(name, value)
     return response
 
 
@@ -726,6 +737,11 @@ def create_app(bot, config=settings):
             web.post('/api/contests/{id}', contest_admin.contest_action),
         ]
     )
+
+    if getattr(config, "TMA_ENABLED", False):
+        from webpanel import tma_api
+
+        tma_api.configure(app, bot, config, url)
 
     async def lifecycle(app):
         app["uploads"].start()

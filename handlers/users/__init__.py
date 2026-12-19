@@ -1,6 +1,7 @@
 from . import start_command
 from . import contests
 from . import age_settings
+from . import viewer_features
 from . import find_movie
 
 from . import content_requests

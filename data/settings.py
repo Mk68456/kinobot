@@ -13,6 +13,9 @@ WEB_ENABLED = os.environ.get("WEB_ENABLED", "0") == "1"
 WEB_HOST = os.environ.get("WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.environ.get("WEB_PORT", "8088"))
 WEB_PUBLIC_URL = os.environ.get("WEB_PUBLIC_URL", f"http://127.0.0.1:{WEB_PORT}").rstrip("/")
+TMA_ENABLED = os.environ.get("TMA_ENABLED", "0") == "1"
+# Локальный превью без Telegram: id пользователя, работает только для http://127.0.0.1
+TMA_DEV_USER = int(os.environ.get("TMA_DEV_USER", "0") or 0)
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", DATA_DIR / "uploads")).resolve()
 UPLOAD_QUOTA_BYTES = int(os.environ.get("UPLOAD_QUOTA_BYTES", "20000000000"))
 WEB_MAX_FILE_BYTES = 2_000_000_000

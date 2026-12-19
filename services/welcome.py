@@ -16,6 +16,11 @@ async def send_welcome(bot, chat_id, subscribed=True):
     if notify:
         text += '\n\n👨‍👩‍👧 Добавлены возрастные настройки. По умолчанию получение материалов 18+ и без маркировки заблокировано. Все карточки видны в каталоге. Настройки доступны в меню или по команде /age.'
     markup = find_movie_markup() if subscribed else sub_markup(get_all_channels_links())
+    from data import settings
+    if subscribed and settings.WEB_ENABLED and settings.TMA_ENABLED and settings.WEB_PUBLIC_URL.startswith("https://"):
+        from aiogram.types import InlineKeyboardButton, WebAppInfo
+        markup.add(InlineKeyboardButton(
+            '🎬 Смотреть в приложении', web_app=WebAppInfo(url=settings.WEB_PUBLIC_URL + '/tma/')))
     if not subscribed:
         from database.contests import current
         from aiogram.types import InlineKeyboardButton

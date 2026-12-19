@@ -11,6 +11,13 @@ def find_movie_markup():
         markup.add(InlineKeyboardButton(
             text=f"{section['emoji']} {section['title']}",
             callback_data=f"catalog_section:{section['key']}"))
+    markup.add(InlineKeyboardButton(text="✨ Для вас", callback_data="vf:foryou"))
+    markup.add(InlineKeyboardButton(text="➡️ Продолжить просмотр", callback_data="vf:continue"))
+    markup.add(InlineKeyboardButton(text="❤️ Желаемое", callback_data="vf:wishlist"))
+    markup.row(
+        InlineKeyboardButton(text="🎲 Случайный фильм", callback_data="vf:random"),
+        InlineKeyboardButton(text="🆕 Новинки", callback_data="vf:new"),
+    )
     markup.add(InlineKeyboardButton(text="🎬 Предложить фильм или сериал", callback_data="request:new"))
     markup.add(InlineKeyboardButton(text="👨‍👩‍👧 Возрастные настройки", callback_data="age:settings"))
     from database.contests import current

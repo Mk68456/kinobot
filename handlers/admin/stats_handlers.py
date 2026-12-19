@@ -15,6 +15,7 @@ from database.stats import (
     get_new_users_count,
     get_watches_count,
     get_searches_count,
+    find_user_by_code,
 )
 from keyboards.admin.keyboard import stats_menu_markup, stats_back_markup, users_page_markup
 from states.admin_states import Admin_
@@ -66,10 +67,11 @@ async def _render_users_page(chat_id: int, page: int):
         await bot.send_message(chat_id, "Пока нет ни одного пользователя.", reply_markup=stats_back_markup())
         return
     lines = []
-    for user_id, username, joined_at in users:
-        uname = f"@{username}" if username else "без username"
-        joined = joined_at.split("T")[0] if joined_at else "—"
-        lines.append(f"<code>{user_id}</code> — {uname} (с {joined})")
+    for user_id, username, joined_at, project_code in users:
+        uname = f"@{escape(username)}" if username else "без username"
+        joined = escape(joined_at.split("T")[0]) if joined_at else "—"
+        code = escape(project_code or "—")
+        lines.append(f"<code>{code}</code> · <code>{user_id}</code> — {uname} (с {joined})")
     has_more = len(users) == USERS_PER_PAGE
     await bot.send_message(
         chat_id,
@@ -107,23 +109,40 @@ async def stat_user_lookup_handler(call: types.CallbackQuery, state: FSMContext)
     await call.message.delete()
     await bot.send_message(
         call.message.chat.id,
-        "<strong>Отправьте id пользователя (можно скопировать из списка пользователей) :</strong>",
+        "<strong>Отправьте id пользователя (числовой или KT_XXXXX):</strong>",
         reply_markup=stats_back_markup(),
     )
     await Admin_.stats_user_lookup.set()
 
 
+def _lookup_id(raw: str):
+    """Resolve a numeric tg id or a KT_xxxxx project code to the real user id."""
+    raw = raw.strip()
+    if raw.upper().startswith("KT_"):
+        return find_user_by_code(raw)
+    if len(raw) <= 19 and raw.isascii() and raw.isdecimal():
+        user_id = int(raw)
+        if 0 < user_id < 2**63:
+            return user_id
+    return None
+
+
 @dp.message_handler(state=Admin_.stats_user_lookup, content_types=types.ContentTypes.TEXT)
 async def stat_user_lookup_input_handler(message: types.Message, state: FSMContext):
-    if not message.text.strip().isdigit():
-        await bot.send_message(message.chat.id, "Нужно отправить числовой id пользователя.")
+    user_id = _lookup_id(message.text)
+    if user_id is None:
+        await bot.send_message(message.chat.id, "Нужно отправить числовой id или код KT_XXXXX.")
         return
-    user_id = int(message.text.strip())
     watches = get_user_watch_history(user_id, 15)
     searches = get_user_search_history(user_id, 15)
     await state.finish()
 
-    lines = [f"<strong>История пользователя {user_id}</strong>\n"]
+    from database.people import profile as _prof
+    prof_data = _prof(user_id) or {}
+    code_tag = prof_data.get("project_code") or "—"
+    uname_tag = prof_data.get("username")
+    display = f"{uname_tag} ({code_tag})" if uname_tag else code_tag
+    lines = [f"<strong>История пользователя {user_id} — {escape(display)}</strong>\n"]
     films, episodes = progress.totals(user_id)
     lines.append(f"Личные отметки: {episodes} серий, {films} фильмов.\n")
     lines.append("<strong>Открытые карточки фильмов/сериалов :</strong>")

@@ -775,6 +775,10 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             patcher = patch.object(loader.bot, name, mock)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # The mocked worker can leave a delivery queued indefinitely.
+        patcher = patch("services.instant_display.watch_job", AsyncMock())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = patch("data.config.ADMIN", [99])
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -989,6 +993,17 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.mocks["send_message"].assert_not_awaited()
         await self.send(99, callback="watchstats:films:123:0")
         self.assertIn("Film", self.mocks["send_message"].call_args.kwargs["text"])
+
+    async def test_admin_lists_both_ids_and_finds_history_by_project_code(self):
+        from database.people import project_code
+        code = project_code(123)
+        await self.send(99, callback="stat_users")
+        listing = self.mocks["send_message"].call_args.args[1]
+        self.assertIn(f"<code>{code}</code> · <code>123</code>", listing)
+        await self.send(99, callback="stat_user_lookup")
+        await self.send(99, text=code.lower())
+        history = self.mocks["send_message"].call_args.args[1]
+        self.assertIn(f"История пользователя 123 — {code}", history)
 
     async def test_admin_can_see_exact_watched_episode_without_counting_downloads(self):
         series = add_new_movie("Series", content_type="series")

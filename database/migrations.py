@@ -390,6 +390,153 @@ def _provider_batches():
 
 MIGRATIONS += (_provider_batches,)
 
+def _viewer_features():
+    """Желаемое и фидбек «не нравится» (обновление viewer-features).
+
+    Внешних ключей нет, как у FilmProgress: в существующих базах Movies создан без
+    PRIMARY KEY, и ссылка на movie_number делает таблицу нерабочей. Строки удаляет
+    database.movies.delete_movie_by_numb.
+    """
+    database.execute("""CREATE TABLE IF NOT EXISTS WishList (
+        user_id INTEGER NOT NULL,
+        movie_number INTEGER NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(user_id,movie_number))""")
+    database.execute("""CREATE TABLE IF NOT EXISTS MovieFeedback (
+        user_id INTEGER NOT NULL,
+        movie_number INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('liked','disliked')),
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(user_id,movie_number))""")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_wishlist_movie ON WishList(movie_number)")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_feedback_movie ON MovieFeedback(movie_number)")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_feedback_user ON MovieFeedback(user_id,updated_at)")
+
+
+MIGRATIONS += (_viewer_features,)
+
+
+def _movies_unique_key():
+    """Карточную таблицу в бою создали без PRIMARY KEY: из-за этого внешние ключи на
+    Movies.movie_number (ProviderTitles) нерабочи. Если дублей нет — чиним индекс."""
+    columns = database.execute("PRAGMA table_info(Movies)").fetchall()
+    if [column[1] for column in columns if column[5]] == ["movie_number"]:
+        return
+    for row in database.execute("PRAGMA index_list(Movies)").fetchall():
+        if not row[2] or row[4]:
+            continue
+        names = [info[2] for info in database.execute("SELECT * FROM pragma_index_info(?)", (row[1],))]
+        if names == ["movie_number"]:
+            return
+    duplicates = database.execute(
+        "SELECT COUNT(*) FROM (SELECT movie_number FROM Movies"
+        " GROUP BY movie_number HAVING COUNT(*) > 1)"
+    ).fetchone()[0]
+    if duplicates:
+        logger.warning("Movies.movie_number: %s дублей, уникальный индекс не создан", duplicates)
+        return
+    database.execute("DROP INDEX IF EXISTS idx_Movies_movie_number")
+    database.execute("CREATE UNIQUE INDEX idx_Movies_movie_number ON Movies(movie_number)")
+
+
+MIGRATIONS += (_movies_unique_key,)
+
+
+def _fill_project_codes():
+    """Раздаёт коды KT_00001… существующим пользователям в порядке регистрации."""
+    last = database.execute(
+        "SELECT MAX(CAST(SUBSTR(project_code,4) AS INTEGER)) FROM Users"
+        " WHERE SUBSTR(project_code,1,3)='KT_'"
+    ).fetchone()[0] or 0
+    rows = database.execute(
+        "SELECT rowid FROM Users WHERE project_code IS NULL OR project_code='' ORDER BY rowid"
+    ).fetchall()
+    for offset, (rowid,) in enumerate(rows, start=1):
+        database.execute(
+            "UPDATE Users SET project_code=? WHERE rowid=?", ("KT_%05d" % (last + offset), rowid)
+        )
+
+
+def _feedback_like_states():
+    """Расширяет допустимые реакции до «нравится» и «не нравится» (пересоздание таблицы)."""
+    row = database.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='MovieFeedback'"
+    ).fetchone()
+    if not row or "'liked'" in (row[0] or ""):
+        return
+    old_columns = [item[1] for item in database.execute("PRAGMA table_info(MovieFeedback)")]
+    database.execute("ALTER TABLE MovieFeedback RENAME TO MovieFeedback_old")
+    database.execute("""CREATE TABLE MovieFeedback (
+        user_id INTEGER NOT NULL,
+        movie_number INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('liked','disliked')),
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(user_id,movie_number))""")
+    shared = [name for name in ("user_id", "movie_number", "state", "updated_at") if name in old_columns]
+    database.execute(
+        "INSERT INTO MovieFeedback({names}) SELECT {names} FROM MovieFeedback_old".format(names=",".join(shared))
+    )
+    database.execute("DROP TABLE MovieFeedback_old")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_feedback_movie ON MovieFeedback(movie_number)")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_feedback_user ON MovieFeedback(user_id,updated_at)")
+
+
+def _viewer_profile():
+    """Профиль зрителя: код проекта KT_xxxxx, свой ник и реакция «нравится».
+
+    Код проекта не связан с telegram id и выдаётся в порядке регистрации — его видно
+    в приложении и в админской статистике, чтобы не светить идентификатор аккаунта.
+    """
+    from database.admin.migrate_users import check_users_schema
+    check_users_schema()
+    columns = {row[1] for row in database.execute("PRAGMA table_info(Users)")}
+    if "project_code" not in columns:
+        database.execute("ALTER TABLE Users ADD COLUMN project_code TEXT")
+    if "nickname" not in columns:
+        database.execute("ALTER TABLE Users ADD COLUMN nickname TEXT")
+    _fill_project_codes()
+    total, distinct = database.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT project_code) FROM Users"
+        " WHERE project_code IS NOT NULL AND project_code<>''"
+    ).fetchone()
+    if total == distinct:
+        database.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_project_code ON Users(project_code)")
+    else:
+        logger.warning("Users.project_code: обнаружены дубли кодов, уникальный индекс не создан")
+    _feedback_like_states()
+
+
+MIGRATIONS += (_viewer_profile,)
+
+
+def _users_unique_key():
+    """Таблицу зрителей в бою создали без PRIMARY KEY: один и тот же telegram id мог
+    попасть в Users дважды, а внешние ключи на Users(id) в такой схеме нерабочи.
+    Если дублей нет — чиним уникальным индексом, иначе только предупреждаем."""
+    columns = database.execute("PRAGMA table_info(Users)").fetchall()
+    if not columns:
+        return
+    if [column[1] for column in columns if column[5]] == ["id"]:
+        return
+    for row in database.execute("PRAGMA index_list(Users)").fetchall():
+        if not row[2] or row[4]:
+            continue
+        names = [info[2] for info in database.execute("SELECT * FROM pragma_index_info(?)", (row[1],))]
+        if names == ["id"]:
+            return
+    duplicates = database.execute(
+        "SELECT COUNT(*) FROM (SELECT id FROM Users GROUP BY id HAVING COUNT(*) > 1)"
+    ).fetchone()[0]
+    if duplicates:
+        logger.warning("Users.id: %s дублей, уникальный индекс не создан", duplicates)
+        return
+    # обычный idx_Users_id создаёт цикл индексов в _roles_and_jobs - снимает его и ставит уникальный
+    database.execute("DROP INDEX IF EXISTS idx_Users_id")
+    database.execute("CREATE UNIQUE INDEX idx_Users_id ON Users(id)")
+
+
+MIGRATIONS += (_users_unique_key,)
+
 
 def migrate(backup_dir=None):
     version = database.execute("PRAGMA user_version").fetchone()[0]

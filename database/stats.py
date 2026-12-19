@@ -103,22 +103,33 @@ def get_top_searches(days: int = 7, limit: int = 15):
 
 
 def get_users_list(limit: int = 30, offset: int = 0):
+    """(telegram id, username, joined_at, код проекта) — внутренний код показываем вместе с tg id."""
     cursor.execute("PRAGMA table_info(Users)")
     columns = {row[1] for row in cursor.fetchall()}
-    if "username" in columns and "joined_at" in columns:
-        cursor.execute(
-            "SELECT id, username, joined_at FROM Users ORDER BY rowid DESC LIMIT ? OFFSET ?", (limit, offset)
-        )
-    else:
-        cursor.execute(
-            "SELECT id, NULL, NULL FROM Users ORDER BY rowid DESC LIMIT ? OFFSET ?", (limit, offset)
-        )
+    select = ["id"]
+    select.append("username" if "username" in columns else "NULL")
+    select.append("joined_at" if "joined_at" in columns else "NULL")
+    select.append("project_code" if "project_code" in columns else "NULL")
+    cursor.execute(
+        f"SELECT {', '.join(select)} FROM Users ORDER BY rowid DESC LIMIT ? OFFSET ?", (limit, offset)
+    )
     return cursor.fetchall()
 
 
 def get_users_total_count():
     cursor.execute("SELECT COUNT(*) FROM Users")
     return cursor.fetchone()[0]
+
+
+def find_user_by_code(code: str):
+    """Ищет Telegram ID по коду проекта."""
+    digits = code.strip().upper().removeprefix("KT_").lstrip("0")
+    if len(digits) > 19 or not digits.isascii() or not digits.isdecimal():
+        return None
+    rows = database.execute(
+        "SELECT DISTINCT id FROM Users WHERE project_code=? LIMIT 2", ("KT_" + digits.zfill(5),)
+    ).fetchall()
+    return rows[0][0] if len(rows) == 1 else None
 
 
 def get_user_watch_history(user_id: int, limit: int = 20):

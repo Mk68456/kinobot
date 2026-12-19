@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from database.connection import database
-from database.migrations import migrate, MIGRATIONS
+from database.migrations import migrate, MIGRATIONS, _users_unique_key
 from database import roles
 from database.people import add_user
 from database.movies import add_new_movie, delete_movie_by_numb
@@ -58,6 +58,14 @@ class DatabaseTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 migrate(backup_dir)
             self.assertEqual(database.execute("SELECT id,is_active FROM Users").fetchone(), (123, 1))
+            self.assertIn(
+                ["id"],
+                [[info[2] for info in database.execute("PRAGMA index_info('%s')" % row[1]).fetchall()]
+                 for row in database.execute("PRAGMA index_list(Users)").fetchall() if row[2]],
+                "миграция legacy-базы должна починить уникальность Users.id",
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                database.execute("INSERT INTO Users(id) VALUES (123)")
             self.assertEqual(add_new_movie("Новый"), 43)
             backups = list(backup_dir.glob("*.sqlite"))
             self.assertEqual(len(backups), 1)
@@ -155,3 +163,67 @@ class DatabaseTests(unittest.TestCase):
             database.execute("SELECT username,is_active FROM Users WHERE id=123").fetchone(), ("new", 1)
         )
         self.assertEqual(roles.user_role(123)[0], role)
+
+
+class UsersUniqueKeyTests(unittest.TestCase):
+    """В боевой базе таблицу зрителей создали без PRIMARY KEY: id мог повториться, а внешние
+    ключи на Users(id) в такой схеме нерабочи. Миграция чинит индекс, если данные позволяют."""
+
+    def setUp(self):
+        database.open(":memory:")
+        with contextlib.redirect_stdout(io.StringIO()):
+            migrate()
+        # пересоздаём Users в боевой форме: колонки есть, PRIMARY KEY и UNIQUE нет
+        columns = [row[1] for row in database.execute("PRAGMA table_info(Users)")]
+        quoted = ", ".join('"%s"' % name for name in columns)
+        database.execute("PRAGMA foreign_keys=OFF")
+        database.execute("CREATE TABLE UsersLegacy AS SELECT %s FROM Users" % quoted)
+        database.execute("DROP TABLE Users")
+        database.execute("CREATE TABLE Users(%s)" % ", ".join('"%s"' % name for name in columns))
+        database.execute("INSERT INTO Users SELECT %s FROM UsersLegacy" % quoted)
+        database.execute("DROP TABLE UsersLegacy")
+
+    def tearDown(self):
+        database.close()
+
+    def unique_indexes(self):
+        return [row for row in database.execute("PRAGMA index_list(Users)").fetchall() if row[2]]
+
+    def test_migration_repairs_index_without_touching_data(self):
+        add_user(123, "first")
+        add_user(456)
+        before = database.execute("SELECT COUNT(*) FROM Users").fetchone()[0]
+        _users_unique_key()
+        self.assertEqual(
+            [info[2] for info in database.execute("PRAGMA index_info('idx_Users_id')").fetchall()],
+            ["id"])
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM Users").fetchone()[0], before)
+        with self.assertRaises(sqlite3.IntegrityError):
+            database.execute("INSERT INTO Users(id) VALUES (123)")
+
+    def test_migration_is_idempotent_and_skips_schemas_with_primary_key(self):
+        _users_unique_key()
+        _users_unique_key()
+        self.assertEqual(len(self.unique_indexes()), 1)
+
+    def test_duplicate_ids_are_reported_but_do_not_crash_migration(self):
+        add_user(123, "first")
+        database.execute("INSERT INTO Users(id, is_active) VALUES (123, 0)")
+        database.commit()
+        _users_unique_key()
+        self.assertEqual(self.unique_indexes(), [])
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM Users WHERE id=123").fetchone()[0], 2)
+
+    def test_add_user_twice_does_not_break_under_unique_index(self):
+        self.assertTrue(add_user(321, "nik"))
+        self.assertFalse(add_user(321, "nik2"))
+        self.assertEqual(database.execute("SELECT COUNT(*) FROM Users WHERE id=321").fetchone()[0], 1)
+        self.assertEqual(database.execute("SELECT username FROM Users WHERE id=321").fetchone()[0], "nik2")
+
+    def test_project_codes_do_not_collide(self):
+        add_user(11)
+        add_user(22)
+        codes = [row[0] for row in database.execute("SELECT project_code FROM Users ORDER BY rowid")]
+        self.assertEqual(len(set(codes)), 2)
+        for code in codes:
+            self.assertRegex(code, r"^KT_[0-9]{5}$")

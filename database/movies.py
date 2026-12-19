@@ -61,4 +61,9 @@ def delete_movie_by_numb(numb):
     with database.transaction():
         delete_categories_by_movie(numb)
         database.execute("DELETE FROM MovieTorrents WHERE movie_number=?", (numb,))
+        for table in ("WishList", "MovieFeedback"):
+            if database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone():
+                database.execute(f"DELETE FROM {table} WHERE movie_number=?", (numb,))
         database.execute("DELETE FROM Movies WHERE movie_number=?", (numb,))

@@ -1,0 +1,168 @@
+import { useEffect, useState } from 'react'
+import { motion } from 'framer-motion'
+import { api, openExternal } from './api'
+import { ErrorBox, Grid, Spinner } from './ui'
+
+function Action({ active, onClick, children, tone = 'neon' }) {
+  const on = tone === 'warn' ? 'bg-warn/25 border-warn/70 text-white' : 'bg-neon/25 border-neon/70 text-white'
+  const off = 'bg-panel border-edge text-white/75'
+  return (
+    <button onClick={onClick} className={'rounded-xl border px-3 py-2 text-sm font-semibold transition ' + (active ? on : off)}>
+      {children}
+    </button>
+  )
+}
+
+function Episode({ episode, onToggle, disabled }) {
+  return (
+    <button disabled={disabled} onClick={() => onToggle(episode)} className="flex w-full items-center justify-between gap-3 border-b border-edge/50 px-4 py-3 text-left">
+      <span className="line-clamp-1 text-sm">{episode.title}</span>
+      <span className={'shrink-0 text-lg ' + (episode.watched ? 'text-glow' : 'text-white/25')}>
+        {episode.watched ? '✅' : '⬜'}
+      </span>
+    </button>
+  )
+}
+
+export default function Movie({ number, botUsername, onClose, onOpen }) {
+  const [card, setCard] = useState(null)
+  const [error, setError] = useState('')
+
+  const load = () => {
+    setError('')
+    api.movie(number).then(setCard).catch((e) => setError(e.message))
+  }
+
+  useEffect(load, [number])
+
+  const [busy, setBusy] = useState(false)
+
+  const save = async (action) => {
+    setBusy(true)
+    setError('')
+    try {
+      await action()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleWish = () => save(async () => {
+    const value = await api.toggleWish(number, !card.wishlist)
+    setCard((current) => ({ ...current, wishlist: value.wishlist }))
+  })
+
+  const react = (state) => save(async () => {
+    const value = await api.feedback(number, card.feedback === state ? null : state)
+    setCard((current) => ({ ...current, feedback: value.feedback }))
+  })
+
+  const markWatched = (kind, id, enabled) => save(async () => {
+    await api.watched(kind, id, enabled)
+    setCard(await api.movie(number))
+  })
+
+  const toggleSeason = (group) => {
+    const done = group.total > 0 && group.watched_count === group.total
+    return markWatched('s', group.id, !done)
+  }
+
+  const link = botUsername ? 'https://t.me/' + botUsername + '?start=movie_' + number : null
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      className="fixed inset-0 z-40 overflow-y-auto bg-ink"
+    >
+      {error && <div className="p-4"><ErrorBox text={error} onRetry={load} /></div>}
+      {!error && !card && <Spinner />}
+      {card && (
+        <>
+          <div className="sticky top-0 z-10 flex items-center gap-3 bg-ink/85 px-3 py-3 backdrop-blur">
+            <button onClick={onClose} className="rounded-full border border-edge bg-panel px-3 py-1.5 text-sm">←</button>
+            <h1 className="line-clamp-1 text-base font-bold">{card.title}</h1>
+          </div>
+
+          <div className="flex gap-4 px-4">
+            <div className="w-32 shrink-0 overflow-hidden rounded-xl border border-edge poster-shine">
+              {card.poster && <img src={card.poster} alt="" className="h-full w-full object-cover" />}
+            </div>
+            <div className="min-w-0 pt-1">
+              <p className="text-lg font-extrabold leading-tight">{card.title}</p>
+              <p className="mt-1 text-sm text-white/60">
+                {card.content_type === 'series' ? 'Сериал' : 'Фильм'}
+                {card.age_rating ? ' · ' + card.age_rating : ''}
+                {(card.kp || card.imdb) ? ' · KP ' + (card.kp || '—') + ' / IMDb ' + (card.imdb || '—') : ''}
+              </p>
+              {card.description && <p className="mt-2 line-clamp-4 text-sm text-white/70">{card.description}</p>}
+            </div>
+          </div>
+
+          <fieldset disabled={busy} className="mt-4 flex flex-wrap gap-2 px-4">
+            <Action active={card.wishlist} onClick={toggleWish}>
+              {card.wishlist ? '❤️ В желаемом' : '🤍 В желаемое'}
+            </Action>
+            <Action active={card.feedback === 'liked'} onClick={() => react('liked')}>
+              👍 Нравится
+            </Action>
+            <Action active={card.feedback === 'disliked'} tone="warn" onClick={() => react('disliked')}>
+              👎 Не нравится
+            </Action>
+            {card.age_allowed && card.content_type !== 'series' && (
+              <Action active={card.watched} onClick={() => markWatched('f', number, !card.watched)}>
+                {card.watched ? '✅ Просмотрено' : 'Отметить просмотренным'}
+              </Action>
+            )}
+            {card.trailer && <Action onClick={() => openExternal(card.trailer)}>🎞 Трейлер</Action>}
+          </fieldset>
+
+          {card.age_allowed && link && (
+            <button type="button" onClick={() => openExternal(link)} className="mx-4 mt-3 block w-[calc(100%-2rem)] rounded-xl bg-gradient-to-r from-neon to-glow py-3 text-center text-sm font-bold text-ink">
+              ▶️ Смотреть в Telegram-боте
+            </button>
+          )}
+
+          {!card.age_allowed && (
+            <p className="mx-4 mt-3 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm">
+              Материал старше вашего возрастного лимита. Изменить лимит можно в профиле.
+            </p>
+          )}
+
+          {card.groups.length > 0 && (
+            <section className="mt-6">
+              <h2 className="px-4 text-base font-bold">
+                {card.content_type === 'series' ? 'Сезоны' : 'Озвучки'}
+              </h2>
+              {card.groups.map((group) => (
+                <div key={group.id} className="mt-3 overflow-hidden rounded-2xl border border-edge bg-panel/60">
+                  <div className="flex items-center justify-between gap-2 px-4 py-3">
+                    <span className="text-sm font-semibold">{group.name}</span>
+                    {group.total !== undefined && (
+                      <button disabled={busy} onClick={() => toggleSeason(group)} className="text-xs text-glow">
+                        {group.watched_count}/{group.total} · {group.watched_count === group.total && group.total ? 'снять' : 'отметить сезон'}
+                      </button>
+                    )}
+                  </div>
+                  {group.episodes.map((episode) => card.content_type === "series" ? (
+                    <Episode key={episode.id} episode={episode} disabled={busy} onToggle={(item) => markWatched('e', item.id, !item.watched)} />
+                  ) : (
+                    <p key={episode.id} className="px-4 py-2 text-sm">{episode.title}</p>
+                  ))}
+                </div>
+              ))}
+            </section>
+          )}
+
+          {card.similar.length > 0 && (
+            <section className="mt-7 pb-10">
+              <h2 className="mb-3 px-4 text-base font-bold">Похожее</h2>
+              <Grid items={card.similar} onOpen={onOpen} />
+            </section>
+          )}
+        </>
+      )}
+    </motion.div>
+  )
+}

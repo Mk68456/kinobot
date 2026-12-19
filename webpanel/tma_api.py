@@ -1,0 +1,491 @@
+"""Telegram Mini App: JSON API с авторизацией через initData."""
+import io
+import json
+import logging
+import re
+import time
+from collections import OrderedDict
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from aiohttp import web
+from aiogram.utils.web_app import safe_parse_webapp_init_data
+
+from database.connection import database
+from database import age_access, categories, people, progress, stats, viewer_feed, wishlist
+from database.search import get_movie_from_numb, get_movies_by_title
+from services.subscriptions import check_subscription
+
+logger = logging.getLogger(__name__)
+
+INIT_DATA_TTL = 24 * 60 * 60
+CATALOG_PAGE = 24
+SEARCH_LIMIT = 30
+MEDIA_CACHE_SECONDS = 600
+MEDIA_CACHE_ENTRIES = 32
+MAX_POSTER_BYTES = 2 * 1024 * 1024
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+
+TMA_STATIC = Path(__file__).parent / "static" / "tma"
+ASSET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def bot_token(bot):
+    """Токен для проверки подписи initData: атрибуты Bot или fallback на config."""
+    for attr in ("_BaseBot__token", "_token"):
+        token = getattr(bot, attr, None)
+        if token:
+            return token
+    from data import config
+    return getattr(config, "BOT_TOKEN", "")
+
+
+def _auth_user(request):
+    """ID пользователя из подписанного initData, со сроком давности 24 часа."""
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("tma ") or not header[4:].strip():
+        dev = request.app.get("tma_dev_user")
+        if (
+            dev and not header and request.remote in ("127.0.0.1", "::1")
+            and urlsplit("//" + request.host).hostname in LOCAL_HOSTS
+            and not any(name.lower() == "forwarded" or name.lower().startswith("x-forwarded-")
+                        for name in request.headers)
+        ):
+            return int(dev)
+        raise web.HTTPUnauthorized(reason="Откройте приложение из Telegram.")
+    try:
+        data = safe_parse_webapp_init_data(request.app["tma_token"], header[4:], json.loads)
+    except ValueError:
+        raise web.HTTPUnauthorized(reason="Сессия недействительна. Переоткройте приложение.")
+    try:
+        issued = int(data.get("auth_date") or 0)
+    except (TypeError, ValueError):
+        issued = 0
+    if not issued or abs(time.time() - issued) > INIT_DATA_TTL:
+        raise web.HTTPUnauthorized(reason="Сессия истекла. Переоткройте приложение.")
+    user = data.get("user") or {}
+    if not isinstance(user, dict) or type(user.get("id")) is not int or not 0 < user["id"] < 2**63:
+        raise web.HTTPUnauthorized(reason="Сессия без пользователя.")
+    request["tma_user_info"] = user
+    return user["id"]
+
+
+def _viewer(handler):
+    async def authorized(request):
+        user_id = _auth_user(request)
+        bot = request.app["contest_bot"]
+        if not await check_subscription(user_id, bot):
+            raise web.HTTPForbidden(reason="Подпишитесь на каналы в боте и откройте приложение снова.")
+        request["viewer_id"] = user_id
+        return await handler(request)
+
+    return authorized
+
+
+async def _json(request):
+    payload = bytearray()
+    async for chunk in request.content.iter_chunked(4096):
+        payload.extend(chunk)
+        if len(payload) > 4096:
+            raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(payload))
+    value = json.loads(payload)
+    if not isinstance(value, dict):
+        raise ValueError("Ожидается объект запроса.")
+    return value
+
+
+def _item(number, title, info=None):
+    info = info or get_movie_from_numb(number) or {}
+    poster = info.get("poster_image")
+    return {
+        "number": number,
+        "title": title or info.get("movie_title"),
+        "poster": f"/tma/media/{quote(poster, safe='')}" if poster else None,
+        "kp": info.get("rating_kp"),
+        "imdb": info.get("rating_imdb"),
+        "age_rating": info.get("age_rating"),
+        "content_type": info.get("content_type") or "movie",
+        "section": info.get("catalog_section"),
+    }
+
+
+def _feed(rows):
+    return [_item(number, title) for number, title, _reason in rows]
+
+
+async def home(request):
+    user_id = request["viewer_id"]
+    from database.catalog_sections import enabled_sections
+    bot_username = ""
+    try:
+        me = await request.app["contest_bot"].me
+        bot_username = me.username or ""
+    except Exception:
+        logger.exception("TMA: get_me failed")
+    return web.json_response({
+        "user_id": user_id,
+        "bot_username": bot_username,
+        "prefs": age_access.preferences(user_id),
+        "sections": [
+            {"key": s["key"], "title": s["title"], "emoji": s["emoji"]} for s in enabled_sections()
+        ],
+        "continue": _feed(viewer_feed.continue_watching(user_id, 12)),
+        "foryou": _feed(viewer_feed.personal(user_id, 12)),
+        "liked": _feed(viewer_feed.liked(user_id, 12)),
+        "new": _feed(viewer_feed.new_releases(12, user_id=user_id)),
+    })
+
+
+async def catalog(request):
+    user_id = request["viewer_id"]
+    try:
+        page = int(request.query.get("page", "0"))
+        if not 0 <= page <= (2**63 - 1) // CATALOG_PAGE:
+            raise ValueError
+    except ValueError:
+        raise ValueError("Некорректная страница каталога.")
+    section = _optional(request.query, "section")
+    content_type = _optional(request.query, "type")
+    age_filter, params = age_access.sql_filter(user_id)
+    sql = f"SELECT movie_number, movie_title FROM Movies WHERE {age_filter}"
+    if section:
+        sql += " AND catalog_section=?"
+        params.append(section)
+    if content_type:
+        sql += " AND COALESCE(content_type,'movie')=?"
+        params.append(content_type)
+    sql += " ORDER BY movie_number LIMIT ? OFFSET ?"
+    params += [CATALOG_PAGE + 1, page * CATALOG_PAGE]
+    rows = database.execute(sql, params).fetchall()
+    return web.json_response({
+        "items": [_item(number, title) for number, title in rows[:CATALOG_PAGE]],
+        "page": page,
+        "has_more": len(rows) > CATALOG_PAGE,
+    })
+
+
+def _optional(query, name):
+    value = query.get(name) or None
+    return None if value == "all" else value
+
+
+async def search(request):
+    user_id = request["viewer_id"]
+    query = (request.query.get("q") or "").strip()
+    if len(query) > 160:
+        raise ValueError("Поисковый запрос слишком длинный.")
+    if len(query) < 2:
+        return web.json_response({"items": []})
+    content_type = _optional(request.query, "type")
+    rows = get_movies_by_title(query, content_type=content_type)
+    items = []
+    for title, number in rows:
+        info = get_movie_from_numb(number)
+        if age_access.allowed(user_id, info):
+            items.append(_item(number, title, info))
+        if len(items) >= SEARCH_LIMIT:
+            break
+    return web.json_response({"items": items})
+
+
+def _groups(user_id, number, content_type):
+    if content_type == "series":
+        cats = categories.get_seasons_by_movie(number)
+        season_marks = progress.season_progress(user_id, number)
+    else:
+        cats = categories.get_categories_by_movie(number)
+        season_marks = {}
+    groups = []
+    for category in cats:
+        cid, name = category[0], category[1]
+        season_number = category[2] if content_type == "series" else None
+        marks = progress.episode_marks(user_id, cid)
+        episodes = [
+            {"id": episode[0], "title": episode[1], "type": episode[3], "watched": episode[0] in marks}
+            for episode in categories.get_subcategories_by_category(cid)
+        ]
+        group = {"id": cid, "name": name, "episodes": episodes}
+        if season_number is not None:
+            group["season_number"] = season_number
+            watched, total = season_marks.get(cid, (0, 0))
+            group["watched_count"], group["total"] = watched, total
+        groups.append(group)
+    return groups
+
+
+def _movie_info(number):
+    if type(number) is not int or not 0 < number < 2**63:
+        raise ValueError("Некорректный номер карточки.")
+    info = get_movie_from_numb(number)
+    if not info:
+        raise web.HTTPNotFound(reason="Карточка не найдена.")
+    return info
+
+
+async def movie(request):
+    user_id = request["viewer_id"]
+    try:
+        number = int(request.match_info["number"])
+    except ValueError:
+        raise ValueError("Некорректный номер фильма.")
+    info = _movie_info(number)
+    item = _item(number, None, info)
+    age_allowed = age_access.allowed(user_id, info)
+    if age_allowed:
+        stats.log_watch(user_id, number, info.get("movie_title"))
+    item.update({
+        "description": info.get("card_description"),
+        "trailer": info.get("movie_trailer") if age_allowed else None,
+        "age_allowed": age_allowed,
+        "wishlist": wishlist.has(user_id, number),
+        "feedback": wishlist.feedback_state(user_id, number),
+        "watched": progress.is_watched(user_id, number, item["content_type"]),
+        "groups": _groups(user_id, number, item["content_type"]) if age_allowed else [],
+        "similar": _feed(viewer_feed.similar(number, user_id=user_id)) if age_allowed else [],
+    })
+    return web.json_response(item)
+
+
+async def wishlist_state(request):
+    user_id = request["viewer_id"]
+    items = []
+    for number in wishlist.movie_ids(user_id, 100):
+        item = _item(number, None)
+        item["feedback"] = wishlist.feedback_state(user_id, number)
+        items.append(item)
+    disliked = [_item(number, None) for number in wishlist.disliked_ids(user_id, 100)]
+    liked = [_item(number, None) for number in wishlist.liked_ids(user_id, 100)]
+    return web.json_response({"items": items, "liked": liked, "disliked": disliked})
+
+
+async def toggle_wishlist(request):
+    user_id = request["viewer_id"]
+    data = await _json(request)
+    number = data.get("number")
+    _movie_info(number)
+    if type(data.get("on")) is not bool:
+        raise ValueError("Некорректная отметка желаемого.")
+    if data["on"]:
+        wishlist.add(user_id, number)
+    else:
+        wishlist.remove(user_id, number)
+    return web.json_response({"wishlist": wishlist.has(user_id, number)})
+
+
+async def set_feedback(request):
+    user_id = request["viewer_id"]
+    data = await _json(request)
+    number = data.get("number")
+    _movie_info(number)
+    state = data.get("state")
+    if state not in wishlist.REACTIONS + (None,):
+        raise ValueError("Недопустимая оценка.")
+    wishlist.set_feedback(user_id, number, state)
+    return web.json_response({"feedback": wishlist.feedback_state(user_id, number)})
+
+
+async def set_watched(request):
+    user_id = request["viewer_id"]
+    data = await _json(request)
+    kind = data.get("kind")
+    item_id = data.get("id")
+    enabled = data.get("enabled")
+    if (kind not in ("f", "e", "s") or type(item_id) is not int
+            or not 0 < item_id < 2**63 or type(enabled) is not bool):
+        raise ValueError("Некорректная отметка.")
+    with database.transaction():
+        number, _category = progress.set_watched(user_id, kind, item_id, enabled)
+        if not age_access.allowed(user_id, get_movie_from_numb(number)):
+            raise web.HTTPForbidden(reason="Недоступно при текущих возрастных настройках.")
+    return web.json_response({"ok": True})
+
+
+PROFILE_LISTS = ("wishlist", "liked", "disliked", "films", "series")
+
+
+def _profile_payload(user_id):
+    from database.wishlist import REACTIONS
+
+    data = people.profile(user_id) or {}
+    films, episodes = progress.totals(user_id)
+    reactions = wishlist.reaction_counts(user_id)
+    return {
+        "code": data.get("project_code"),
+        "display_name": data.get("display_name"),
+        "nickname": data.get("nickname"),
+        "username": data.get("username"),
+        "joined_at": data.get("joined_at"),
+        "counts": {
+            "wishlist": len(wishlist.movie_ids(user_id, 500)),
+            "liked": reactions.get("liked", 0),
+            "disliked": reactions.get("disliked", 0),
+            "films": films,
+            "episodes": episodes,
+            "series": len(progress.user_series(user_id, 0, 500)),
+        },
+        "age": age_access.preferences(user_id),
+        "reactions": list(REACTIONS),
+    }
+
+
+async def profile_get(request):
+    user_id = request["viewer_id"]
+    if people.profile(user_id) is None:
+        people.add_user(user_id, request.get("tma_user_info", {}).get("username"))
+    return web.json_response(_profile_payload(user_id))
+
+
+async def profile_name(request):
+    user_id = request["viewer_id"]
+    data = await _json(request)
+    if "nickname" not in data or not isinstance(data["nickname"], (str, type(None))):
+        raise ValueError("Не передан ник.")
+    if people.profile(user_id) is None:
+        people.add_user(user_id, request.get("tma_user_info", {}).get("username"))
+    people.set_nickname(user_id, data["nickname"])
+    return web.json_response(_profile_payload(user_id))
+
+
+async def profile_lists(request):
+    user_id = request["viewer_id"]
+    kind = request.query.get("kind") or "wishlist"
+    if kind not in PROFILE_LISTS:
+        raise ValueError("Неизвестный список.")
+    items = []
+    if kind == "wishlist":
+        items = [_item(number, None) for number in wishlist.movie_ids(user_id, 60)]
+    elif kind in wishlist.REACTIONS:
+        numbers = sorted(wishlist.reaction_ids(user_id, kind, 60), reverse=True)
+        items = [_item(number, None) for number in numbers]
+    elif kind == "films":
+        items = [_item(number, title) for number, title, _at in progress.user_films(user_id, 0, 60)]
+    else:
+        for number, title, watched, total in progress.user_series(user_id, 0, 60):
+            card = _item(number, title)
+            card.update({"watched_count": watched, "total": total, "watched": watched == total})
+            items.append(card)
+    return web.json_response({"kind": kind, "items": items})
+
+
+async def age_get(request):
+    user_id = request["viewer_id"]
+    return web.json_response(age_access.preferences(user_id))
+
+
+async def age_set(request):
+    user_id = request["viewer_id"]
+    data = await _json(request)
+    if data.get("pin"):
+        limit = data.get("limit")
+        if data.get("disable"):
+            ok, message = age_access.change_parental(user_id, data["pin"])
+        else:
+            ok, message = age_access.change_parental(user_id, data["pin"], limit)
+        if not ok:
+            raise ValueError(message)
+        return web.json_response(age_access.preferences(user_id))
+    if data.get("limit") is not None and data.get("pin2"):
+        age_access.enable_parental(user_id, data["limit"], data["pin2"])
+        return web.json_response(age_access.preferences(user_id))
+    limit = data.get("max_age")
+    if limit == 18:
+        age_access.confirm_adult(user_id)
+    elif limit == 16:
+        age_access.safe_mode(user_id)
+    else:
+        raise ValueError("Выберите 16+ или подтвердите 18+.")
+    return web.json_response(age_access.preferences(user_id))
+
+
+async def media(request):
+    file_id = request.match_info["file_id"]
+    if not database.execute("SELECT 1 FROM Movies WHERE poster_image=? LIMIT 1", (file_id,)).fetchone():
+        raise web.HTTPNotFound(reason="Постер недоступен.")
+    cache = request.app["tma_media"]
+    cached = cache.get(file_id)
+    now = time.monotonic()
+    if cached and now < cached[2]:
+        body, content_type, _expires = cached
+        cache.move_to_end(file_id)
+    else:
+        try:
+            bot = request.app["contest_bot"]
+            file = await bot.get_file(file_id)
+            content_type = _IMAGE_TYPES.get(Path(file.file_path).suffix.lower())
+            if not content_type or not file.file_size or file.file_size > MAX_POSTER_BYTES:
+                raise ValueError("Invalid catalog poster")
+            result = await bot.download_file(file.file_path, destination=io.BytesIO())
+            body = result.getvalue()
+            if len(body) > MAX_POSTER_BYTES:
+                raise ValueError("Oversized catalog poster")
+        except Exception:
+            raise web.HTTPNotFound(reason="Постер недоступен.") from None
+        cache[file_id] = (body, content_type, time.monotonic() + MEDIA_CACHE_SECONDS)
+        cache.move_to_end(file_id)
+        if len(cache) > MEDIA_CACHE_ENTRIES:
+            cache.popitem(last=False)
+    return web.Response(
+        body=body,
+        content_type=content_type,
+        headers={"Cache-Control": f"private, max-age={MEDIA_CACHE_SECONDS}"},
+    )
+
+
+async def index(request):
+    """SPA мини-приложения: сборка Vite из webpanel/tma_app в webpanel/static/tma."""
+    if not request.path.endswith("/"):
+        raise web.HTTPFound("/tma/")
+    path = TMA_STATIC / "index.html"
+    if not path.is_file():
+        return web.Response(
+            text="Мини-приложение не собрано. Выполните сборку webpanel/tma_app (npm run build).",
+            content_type="text/plain",
+        )
+    return web.FileResponse(path)
+
+
+async def asset(request):
+    name = request.match_info["name"]
+    if not ASSET_NAME.fullmatch(name):
+        raise web.HTTPNotFound()
+    # Vite кладёт входные бандлы в static/, а вендорные файлы — в корень сборки.
+    for base in (TMA_STATIC / "static", TMA_STATIC, TMA_STATIC / "assets"):
+        candidate = base / name
+        if candidate.is_file():
+            return web.FileResponse(candidate)
+    raise web.HTTPNotFound()
+
+
+
+def configure(app, bot, config, public_url):
+    app["tma_token"] = bot_token(bot)
+    app["tma_media"] = OrderedDict()
+    dev_user = getattr(config, "TMA_DEV_USER", 0)
+    local_preview = (
+        public_url.scheme == "http" and public_url.hostname in LOCAL_HOSTS
+        and config.WEB_HOST in LOCAL_HOSTS
+    )
+    app["tma_dev_user"] = int(dev_user) if local_preview and dev_user else 0
+    if app["tma_dev_user"]:
+        logger.warning("TMA: локальное превью без Telegram, user_id=%s", app["tma_dev_user"])
+    app.add_routes([
+        web.get("/tma", index),
+        web.get("/tma/", index),
+        web.get("/tma/static/{name}", asset),
+        web.get("/tma/media/{file_id}", media),
+        web.get("/tma/api/home", _viewer(home)),
+        web.get("/tma/api/catalog", _viewer(catalog)),
+        web.get("/tma/api/search", _viewer(search)),
+        web.get("/tma/api/movie/{number}", _viewer(movie)),
+        web.get("/tma/api/profile", _viewer(profile_get)),
+        web.post("/tma/api/profile", _viewer(profile_name)),
+        web.get("/tma/api/lists", _viewer(profile_lists)),
+        web.get("/tma/api/wishlist", _viewer(wishlist_state)),
+        web.post("/tma/api/wishlist", _viewer(toggle_wishlist)),
+        web.post("/tma/api/feedback", _viewer(set_feedback)),
+        web.post("/tma/api/watched", _viewer(set_watched)),
+        web.get("/tma/api/age", _viewer(age_get)),
+        web.post("/tma/api/age", _viewer(age_set)),
+    ])
