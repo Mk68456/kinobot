@@ -1,6 +1,19 @@
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from urllib.parse import urlencode
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 MOVIES_PER_PAGE = 5
+
+
+def mini_app_button(text, *, tab=None):
+    from data import settings
+
+    if not (settings.WEB_ENABLED and settings.TMA_ENABLED and settings.WEB_PUBLIC_URL.startswith("https://")):
+        return None
+    url = settings.WEB_PUBLIC_URL + "/tma/"
+    if tab:
+        url += "?" + urlencode({"tab": tab})
+    return InlineKeyboardButton(text, web_app=WebAppInfo(url=url))
 
 
 def find_movie_markup():

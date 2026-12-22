@@ -159,7 +159,7 @@ async def get_overview(tmdb_id, content_type: str = "movie"):
     return None
 
 
-async def details(tmdb_id, content_type: str = "movie"):
+async def details(tmdb_id, content_type: str = "movie", *, include_cast=False):
     """Return a complete public card for a user request."""
     if not TMDB_API_KEY or content_type not in ("movie", "series"):
         return None
@@ -170,12 +170,16 @@ async def details(tmdb_id, content_type: str = "movie"):
     if tmdb_id <= 0:
         return None
     endpoint = "tv" if content_type == "series" else "movie"
+    credits = "aggregate_credits" if content_type == "series" else "credits"
+    params = {"api_key": TMDB_API_KEY}
+    if include_cast:
+        params["append_to_response"] = credits
     for language in ("ru-RU", "en-US"):
         try:
             async with _new_session() as session:
                 item = await _get_json(
                     session, f"{_BASE_URL}/{endpoint}/{tmdb_id}",
-                    {"api_key": TMDB_API_KEY, "language": language},
+                    {**params, "language": language},
                 )
         except Exception:
             logger.exception("Ошибка получения карточки TMDB id=%s", tmdb_id)
@@ -194,6 +198,12 @@ async def details(tmdb_id, content_type: str = "movie"):
                 "overview": (item.get("overview") or "").strip() or None,
                 "poster_url": f"{_IMAGE_BASE}{poster}" if poster else None,
             }
+            if include_cast:
+                score = item.get("vote_average")
+                result["tmdb_rating"] = score if (
+                    type(score) in (int, float) and 0 <= score <= 10 and (item.get("vote_count") or 0) > 0
+                ) else None
+                result["credits"] = item.get(credits) or {}
             if result["overview"] or language == "en-US":
                 return result
     return None

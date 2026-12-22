@@ -2,7 +2,7 @@ import logging
 from aiogram.utils.exceptions import BadRequest
 from database.design import get_design, SUBSCRIPTION_NOTE
 from database.channels import get_all_channels_links
-from keyboards.users.keyboard import find_movie_markup
+from keyboards.users.keyboard import find_movie_markup, mini_app_button
 from keyboards.inline.sub_keyboard import sub_markup
 
 logger = logging.getLogger(__name__)
@@ -16,11 +16,10 @@ async def send_welcome(bot, chat_id, subscribed=True):
     if notify:
         text += '\n\n👨‍👩‍👧 Добавлены возрастные настройки. По умолчанию получение материалов 18+ и без маркировки заблокировано. Все карточки видны в каталоге. Настройки доступны в меню или по команде /age.'
     markup = find_movie_markup() if subscribed else sub_markup(get_all_channels_links())
-    from data import settings
-    if subscribed and settings.WEB_ENABLED and settings.TMA_ENABLED and settings.WEB_PUBLIC_URL.startswith("https://"):
-        from aiogram.types import InlineKeyboardButton, WebAppInfo
-        markup.add(InlineKeyboardButton(
-            '🎬 Смотреть в приложении', web_app=WebAppInfo(url=settings.WEB_PUBLIC_URL + '/tma/')))
+    if subscribed:
+        app_button = mini_app_button('🎬 Смотреть в приложении')
+        if app_button:
+            markup.add(app_button)
     if not subscribed:
         from database.contests import current
         from aiogram.types import InlineKeyboardButton

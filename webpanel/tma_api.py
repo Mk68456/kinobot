@@ -13,9 +13,9 @@ from aiohttp import web
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 
 from database.connection import database
-from database import age_access, categories, people, progress, stats, viewer_feed, wishlist
+from database import age_access, categories, people, progress, stats, viewer_feed, viewer_ratings, wishlist
 from database.search import get_movie_from_numb, get_movies_by_title
-from services import instant, tmdb
+from services import instant, project_cast, tmdb
 from services.subscriptions import check_subscription
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,17 @@ _IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"
 
 TMA_STATIC = Path(__file__).parent / "static" / "tma"
 ASSET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+_CATALOG_CAST = """
+    SELECT m.movie_number,m.movie_title,COALESCE(m.content_type,'movie'),r.body,link.tmdb_id
+    FROM Movies m
+    LEFT JOIN RatingCache r ON r.cache_key='id:'||m.rating_source_id
+    LEFT JOIN (
+        SELECT movie_number,content_type,MIN(tmdb_id) AS tmdb_id
+        FROM ContentRequests WHERE movie_number IS NOT NULL AND tmdb_id IS NOT NULL
+        GROUP BY movie_number,content_type HAVING COUNT(DISTINCT tmdb_id)=1
+    ) link ON link.movie_number=m.movie_number AND link.content_type=COALESCE(m.content_type,'movie')
+"""
 
 
 def bot_token(bot):
@@ -194,9 +205,14 @@ async def search(request):
     query = (request.query.get("q") or "").strip()
     if len(query) > 160:
         raise ValueError("Поисковый запрос слишком длинный.")
+    mode = request.query.get("by", "title")
+    if mode not in ("title", "actor"):
+        raise ValueError("Выберите поиск по названию или актёру.")
     if len(query) < 2:
         return web.json_response({"items": []})
     content_type = _optional(request.query, "type")
+    if mode == "actor":
+        return web.json_response(await _search_actors(user_id, query, content_type))
     rows = get_movies_by_title(query, content_type=content_type)
     items = []
     for title, number in rows:
@@ -206,6 +222,35 @@ async def search(request):
         if len(items) >= SEARCH_LIMIT:
             break
     return web.json_response({"items": items})
+
+
+async def _search_actors(user_id, query, content_type):
+    projects = await project_cast.by_actor(query)
+    if content_type:
+        projects = [card for card in projects if card["content_type"] == content_type]
+    index = project_cast.project_index(projects)
+    age_filter, params = age_access.sql_filter(user_id, "m.age_rating")
+    sql = _CATALOG_CAST + f" WHERE {age_filter}"
+    if content_type:
+        sql += " AND COALESCE(m.content_type,'movie')=?"
+        params.append(content_type)
+    items = []
+    linked = set()
+    for number, title, kind, body, tmdb_id in database.execute(sql + " ORDER BY m.movie_number", params):
+        project = project_cast.match_project(index, title or "", kind, tmdb_id)
+        if project:
+            linked.add((kind, project["tmdb_id"]))
+        if len(items) < SEARCH_LIMIT and (
+            project or project_cast.matches_actor(query, project_cast.cached_cast(body))
+        ):
+            items.append(_item(number, title))
+    external = []
+    if age_access.preferences(user_id)["max_age"] == 18:
+        external = [
+            _project(card["content_type"], card) for card in projects
+            if (card["content_type"], card["tmdb_id"]) not in linked
+        ][:SEARCH_LIMIT]
+    return {"items": items, "external_items": external}
 
 
 def _external_access(user_id):
@@ -266,10 +311,15 @@ async def external_project(request):
     kind, raw_id = request.match_info["kind"], request.match_info["tmdb_id"]
     if kind not in ("movie", "series") or not re.fullmatch(r"[1-9][0-9]{0,14}", raw_id):
         raise web.HTTPNotFound(reason="Произведение не найдено.")
-    card = await tmdb.details(int(raw_id), kind)
+    card = await tmdb.details(int(raw_id), kind, include_cast=True)
     if not card:
         raise web.HTTPNotFound(reason="Произведение не найдено.")
-    return web.json_response({**_project(kind, card), "instant_available": instant.enabled(user_id)})
+    return web.json_response({
+        **_project(kind, card),
+        "instant_available": instant.enabled(user_id),
+        "cast": project_cast.tmdb_cast(card.get("credits") or {})[:project_cast.CAST_LIMIT],
+        "tmdb_rating": card.get("tmdb_rating"),
+    })
 
 
 async def random_movie(request):
@@ -331,11 +381,33 @@ async def movie(request):
         and instant.enabled(user_id),
         "wishlist": wishlist.has(user_id, number),
         "feedback": wishlist.feedback_state(user_id, number),
+        "rating": viewer_ratings.summary(user_id, number) if age_allowed else None,
         "watched": progress.is_watched(user_id, number, item["content_type"]),
         "groups": _groups(user_id, number, item["content_type"]) if age_allowed else [],
         "similar": _feed(viewer_feed.similar(number, user_id=user_id)) if age_allowed else [],
     })
     return web.json_response(item)
+
+
+async def movie_cast(request):
+    number = int(request.match_info["number"])
+    info = _movie_info(number)
+    if not age_access.allowed(request["viewer_id"], info):
+        raise web.HTTPForbidden(reason="Недоступно при текущих возрастных настройках.")
+    _, title, kind, body, tmdb_id = database.execute(_CATALOG_CAST + " WHERE m.movie_number=?", (number,)).fetchone()
+    cast = project_cast.cached_cast(body) or await project_cast.for_catalog(title or "", kind, tmdb_id)
+    return web.json_response({"cast": cast[:project_cast.CAST_LIMIT]})
+
+
+async def set_rating(request):
+    user_id = request["viewer_id"]
+    data = await _json(request)
+    number = data.get("number")
+    if not age_access.allowed(user_id, _movie_info(number)):
+        raise web.HTTPForbidden(reason="Недоступно при текущих возрастных настройках.")
+    if "score" not in data:
+        raise ValueError("Укажите оценку.")
+    return web.json_response({"rating": viewer_ratings.set_score(user_id, number, data["score"])})
 
 
 async def wishlist_state(request):
@@ -580,6 +652,8 @@ def configure(app, bot, config, public_url):
         web.get("/tma/api/external/{kind}/{tmdb_id}", _viewer(external_project)),
         web.get("/tma/api/random", _viewer(random_movie)),
         web.get("/tma/api/movie/{number}", _viewer(movie)),
+        web.get("/tma/api/movie/{number}/cast", _viewer(movie_cast)),
+        web.post("/tma/api/rating", _viewer(set_rating)),
         web.get("/tma/api/profile", _viewer(profile_get)),
         web.post("/tma/api/profile", _viewer(profile_name)),
         web.get("/tma/api/lists", _viewer(profile_lists)),

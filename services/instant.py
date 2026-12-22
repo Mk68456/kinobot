@@ -4,6 +4,7 @@ from aiogram import types
 from database import instant_jobs as jobs
 from database.connection import database
 from database.age_access import preferences
+from keyboards.users.keyboard import mini_app_button
 from services.access import is_admin
 
 STATUS = {'queued': 'В очереди', 'working': 'Ищу и подготавливаю файл', 'ready': 'Файл готов',
@@ -44,6 +45,15 @@ def label(job):
     return f"{p['title']}{series} · {p['voice']} · {p['quality']}\n{status}"
 
 
+def delivery_markup():
+    keyboard = types.InlineKeyboardMarkup(row_width=1)
+    next_upload = mini_app_button('Следующая выгрузка', tab='search')
+    if next_upload:
+        keyboard.add(next_upload)
+    keyboard.add(types.InlineKeyboardButton('Главное меню /start', callback_data='catalog:home'))
+    return keyboard
+
+
 async def deliver(bot, job_id, user_id, *, repeat=False, expected_generation=None):
     from services.subscriptions import check_subscription
     job = jobs.get(job_id, user_id)
@@ -59,7 +69,8 @@ async def deliver(bot, job_id, user_id, *, repeat=False, expected_generation=Non
             return False
         jobs.update(job_id, status='sending', generation=current['generation'] + 1)
     try:
-        message = await bot.send_video(user_id, current['file_id'], caption=label(current).split('\n')[0], parse_mode='')
+        message = await bot.send_video(user_id, current['file_id'], caption=label(current).split('\n')[0],
+                                       parse_mode='', reply_markup=delivery_markup())
     except Exception as error:
         jobs.update(job_id, status='uncertain', error=type(error).__name__)
         return False

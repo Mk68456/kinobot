@@ -69,3 +69,17 @@ class CatalogMergeTests(unittest.TestCase):
         preview = catalog_merge.preview(self.source,self.target)
         catalog_merge.merge(self.source,self.target,preview['token'])
         self.assertEqual(len(variants(episode)),1)
+
+    def test_merge_keeps_one_score_per_viewer_and_delete_removes_scores(self):
+        from database import viewer_ratings
+        from database.movies import delete_movie_by_numb
+
+        viewer_ratings.set_score(123, self.target, 9)
+        viewer_ratings.set_score(123, self.source, 5)
+        viewer_ratings.set_score(456, self.source, 7)
+        preview = catalog_merge.preview(self.source, self.target)
+        catalog_merge.merge(self.source, self.target, preview['token'])
+        self.assertEqual(viewer_ratings.summary(123, self.target), {'mine': 9, 'average': 8, 'count': 2})
+        self.assertEqual(viewer_ratings.summary(456, self.source)['count'], 0)
+        delete_movie_by_numb(self.target)
+        self.assertEqual(viewer_ratings.summary(456, self.target)['count'], 0)

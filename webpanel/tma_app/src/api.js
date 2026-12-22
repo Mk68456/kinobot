@@ -27,15 +27,17 @@ export const api = {
   adminChange: (code, add) => call('/admin/administrators', { method: 'POST', body: { code, add } }),
   catalog: (page, section, type) =>
     call('/catalog?page=' + page + '&section=' + encodeURIComponent(section) + '&type=' + encodeURIComponent(type)),
-  search: (query, type) =>
-    call('/search?q=' + encodeURIComponent(query) + '&type=' + encodeURIComponent(type || 'all')),
+  search: (query, type, by = 'title') =>
+    call('/search?' + new URLSearchParams({ q: query, type: type || 'all', by })),
   movie: (number) => call('/movie/' + number),
+  movieCast: (number) => call('/movie/' + number + '/cast'),
   random: () => call('/random'),
   searchExternal: (query) => call('/external?q=' + encodeURIComponent(query)),
   project: (kind, id) => call('/external/' + kind + '/' + id),
   wishlist: () => call('/wishlist'),
   toggleWish: (number, on) => call('/wishlist', { method: 'POST', body: { number, on } }),
   feedback: (number, state) => call('/feedback', { method: 'POST', body: { number, state } }),
+  rate: (number, score) => call('/rating', { method: 'POST', body: { number, score } }),
   watched: (kind, id, enabled) => call('/watched', { method: 'POST', body: { kind, id, enabled } }),
   age: () => call('/age'),
   setAge: (body) => call('/age', { method: 'POST', body }),

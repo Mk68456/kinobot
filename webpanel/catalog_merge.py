@@ -92,6 +92,8 @@ def preview(source,target):
 
 
 def merge(source,target,token):
+    from database import viewer_ratings
+
     if not isinstance(token,str):
         raise ValueError('Сначала проверьте объединение.')
     with database.transaction():
@@ -138,5 +140,6 @@ def merge(source,target,token):
                 database.execute('UPDATE WebDrafts SET body=?,movie_number=? WHERE id=?',
                                  (json.dumps(body,ensure_ascii=False),target if published_code == source else published_code,did))
                 database.execute('DELETE FROM PublicationPackage WHERE draft_id=?', (did,))
+        viewer_ratings.merge(source, target)
         database.execute('DELETE FROM Movies WHERE movie_number=?', (source,))
     return {'movie_number':target,'merged':True,'episodes':result['episodes']}
