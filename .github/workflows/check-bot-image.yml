@@ -25,8 +25,11 @@ jobs:
       - name: Time the full Docker build
         shell: bash
         run: |
-          base=$(awk '$1 == "FROM" { print $2 }' Dockerfile)
-          [[ "$base" =~ ^ghcr\.io/mk68456/kinotime-telegram-bot-api-base@sha256:[0-9a-f]{64}$ ]]
+          base=$(awk '$1 == "FROM" { sub(/\r$/, "", $2); print $2 }' Dockerfile)
+          if [[ ! "$base" =~ ^ghcr\.io/mk68456/kinotime-telegram-bot-api-base@sha256:[0-9a-f]{64}$ ]]; then
+            echo 'Dockerfile must have a single FROM pinned to the Telegram Bot API base digest.' >&2
+            exit 1
+          fi
 
           log="$RUNNER_TEMP/bot-image-build.log"
           start=$(date +%s%3N)
