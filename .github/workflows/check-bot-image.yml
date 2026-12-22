@@ -1,0 +1,55 @@
+name: Check bot image build
+
+on:
+  push:
+    branches: [bothost-base-image]
+    paths:
+      - .github/workflows/check-bot-image.yml
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Time the full Docker build
+        shell: bash
+        run: |
+          base=$(awk '$1 == "FROM" { print $2 }' Dockerfile)
+          [[ "$base" =~ ^ghcr\.io/mk68456/kinotime-telegram-bot-api-base@sha256:[0-9a-f]{64}$ ]]
+
+          log="$RUNNER_TEMP/bot-image-build.log"
+          start=$(date +%s%3N)
+          docker build --pull --no-cache --platform linux/amd64 --progress=plain \
+            --tag kinotime:ci --file Dockerfile . 2>&1 | tee "$log"
+          elapsed=$(( $(date +%s%3N) - start ))
+          printf 'Full Docker build: %d.%03d seconds\n' "$((elapsed / 1000))" "$((elapsed % 1000))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          grep -F "FROM $base" "$log"
+          if grep -Ei '(^#[0-9]+ .*(cmake|gperf|api-build|tdlib/telegram-bot-api))|Building CXX object|Built target td' "$log"; then
+            echo 'Unexpected native Bot API compilation during application build.' >&2
+            exit 1
+          fi
+          printf 'Pinned base image: `%s`\n\nNo Bot API compilation steps in the Docker build log.\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the assembled image offline
+        run: |
+          docker run --rm --network none --entrypoint telegram-bot-api kinotime:ci --version
+          docker run --rm --network none --entrypoint /opt/venv/bin/python kinotime:ci -c '
+          import sys
+          from pathlib import Path
+
+          assert sys.version_info[:2] == (3, 11)
+          for file in ("/opt/kinotime/app.py", "/usr/local/bin/kinotime-bothost.py"):
+              compile(Path(file).read_bytes(), file, "exec")
+          '
