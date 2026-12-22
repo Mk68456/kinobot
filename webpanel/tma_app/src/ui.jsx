@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 
 export function Spinner() {
@@ -23,18 +24,28 @@ function grade(item) {
   return item.kp || item.imdb || null
 }
 
+function PosterImage({ src, title }) {
+  const [failed, setFailed] = useState(false)
+  if (src && !failed) {
+    return <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+  }
+  return <div className="flex h-full items-center justify-center p-2 text-center text-xs text-white/60">{title}</div>
+}
+
+export function Cover({ item, className = '' }) {
+  return (
+    <div className={'aspect-2/3 overflow-hidden rounded-xl border border-edge/70 poster-shine ' + className}>
+      <PosterImage key={item.poster} src={item.poster} title={item.title} />
+    </div>
+  )
+}
+
 export function Poster({ item, onOpen, width = 'w-32' }) {
   const mark = grade(item)
   return (
     <button onClick={() => onOpen(item.number)} className={width + ' shrink-0 text-left'}>
       <div className="relative aspect-2/3 overflow-hidden rounded-xl border border-edge/70 poster-shine">
-        {item.poster ? (
-          <img src={item.poster} alt="" loading="lazy" className="h-full w-full object-cover" />
-        ) : (
-          <div className="flex h-full items-center justify-center p-2 text-center text-xs text-white/60">
-            {item.title}
-          </div>
-        )}
+        <PosterImage key={item.poster} src={item.poster} title={item.title} />
         {mark && (
           <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-bold text-glow">
             {mark}
@@ -46,7 +57,7 @@ export function Poster({ item, onOpen, width = 'w-32' }) {
           </span>
         )}
       </div>
-      <p className="mt-1.5 line-clamp-2 text-xs leading-tight text-white/85">{item.title}</p>
+      <p className="mt-1.5 line-clamp-2 text-xs leading-tight text-white/85">{item.title}{item.year ? ' (' + item.year + ')' : ''}</p>
     </button>
   )
 }

@@ -104,12 +104,6 @@ async def quick_request(call, state):
     await call.answer()
     if not await allowed(call, state):
         return
-    if call.data.startswith('instant:'):
-        from services.instant import enabled
-        from database.age_access import preferences
-        if not enabled(call.from_user.id) or preferences(call.from_user.id)['max_age'] != 18:
-            await call.message.answer('Быстрая выдача сейчас недоступна при ваших настройках.')
-            return
     parts = call.data.split(":")
     # Older general-search cards used None, but queried TMDB's movie endpoint.
     # Keep those already-sent buttons usable after the generator is fixed.
@@ -119,19 +113,26 @@ async def quick_request(call, state):
         await call.message.answer('Кнопка устарела. Выполните поиск заново и выберите новую карточку.')
         return
     kind, tmdb_id = parts[2], int(parts[3])
+    await open_project_request(call.message, state, kind, tmdb_id, instant=call.data.startswith('instant:'))
+
+
+async def open_project_request(message, state, kind, tmdb_id, *, instant=False, target=None):
+    from database.age_access import preferences
+    from services.instant import enabled
+
+    if preferences(message.chat.id)['max_age'] != 18 or (instant and not enabled(message.chat.id)):
+        await message.answer('Действие недоступно при текущих настройках.')
+        return
     card = await details(tmdb_id, kind)
     if not card:
-        await call.message.answer("Не удалось обновить данные произведения. Попробуйте ещё раз позже.")
+        await message.answer("Не удалось обновить данные произведения. Попробуйте ещё раз позже.")
         return
     title = card["title"] + (f" ({card['year']})" if card.get("year") else "")
     await state.finish()
     await state.update_data(request_kind=kind, request_selected={**card, "title": title},
                             request_season=0, request_episode=0, request_voice="",
-                            request_instant=call.data.startswith('instant:'))
-    if kind == "series":
-        await ask_season(call.message, state)
-    else:
-        await ask_voice(call.message, state)
+                            request_instant=instant)
+    await ask_request_target(message, state, kind, target)
 
 
 @dp.callback_query_handler(lambda c: c.data in ("request:new", "request:search"), state="*")
@@ -237,10 +238,19 @@ async def pick(call, state):
         return
     await state.update_data(request_selected=selected, request_season=0, request_episode=0,
                             request_voice="", request_expected="", request_verification="")
-    if data["request_kind"] == "series":
-        await ask_season(call.message, state)
+    await ask_request_target(call.message, state, data["request_kind"], data.get("request_target"))
+
+
+async def ask_request_target(message, state, kind, target):
+    if kind != "series":
+        await ask_voice(message, state)
+    elif target:
+        season, episode = target
+        await state.update_data(request_season=season, request_episode=episode)
+        if await verify_target(message, state):
+            await ask_voice(message, state)
     else:
-        await ask_voice(call.message, state)
+        await ask_season(message, state)
 
 
 @dp.message_handler(state="Request:season", content_types=types.ContentTypes.TEXT)
@@ -250,10 +260,15 @@ async def season_input(message, state):
     if not message.text.isascii() or not message.text.isdigit() or not 0 <= int(message.text) <= 999:
         await message.answer("Введите номер от 1 до 999 или 0 для всего сериала.")
         return
+    if int(message.text) == 0 and (await state.get_data()).get("request_instant"):
+        await message.answer("Для быстрой выдачи укажите номер сезона от 1 до 999.")
+        return
     await state.update_data(request_season=int(message.text), request_episode=0, request_expected="")
     if int(message.text):
         await state.set_state("Request:episode")
-        await message.answer("Введите номер серии или 0 для всего сезона.", reply_markup=markup([]))
+        instant = (await state.get_data()).get("request_instant")
+        prompt = "Введите номер серии." if instant else "Введите номер серии или 0 для всего сезона."
+        await message.answer(prompt, reply_markup=markup([]))
     else:
         await ask_voice(message, state)
 
@@ -297,13 +312,19 @@ def target_data(data):
 
 async def ask_season(message, state):
     await state.set_state("Request:season")
-    await message.answer("Введите номер сезона или 0 для всего сериала (вышедшие сезоны).",
+    data = await state.get_data()
+    prompt = ("Введите номер сезона." if data.get("request_instant")
+              else "Введите номер сезона или 0 для всего сериала (вышедшие сезоны).")
+    await message.answer(prompt,
                          reply_markup=markup([]))
 
 
 async def ask_voice(message, state):
     data = await state.get_data()
     if data.get('request_instant'):
+        if data['request_kind'] == 'series' and not data.get('request_episode'):
+            await message.answer('Для быстрой выдачи укажите номер конкретной серии.')
+            return
         from handlers.users.instant import options
         await state.update_data(instant_nonce=secrets.token_hex(4), instant_created=time.time(),
                                 instant_voice='', instant_user=message.chat.id, instant_binding=None)
@@ -482,17 +503,25 @@ async def catalog_request(call, state):
     await call.answer()
     if not await allowed(call, state):
         return
-    from database.age_access import allowed as age_allowed
-    try:
-        number = int(call.data.rsplit(':', 1)[-1])
-    except ValueError:
-        return
+    raw = call.data.rsplit(':', 1)[-1]
+    if re.fullmatch(r"[1-9][0-9]{0,14}", raw):
+        await open_catalog_request(call.message, state, int(raw))
+
+
+async def open_catalog_request(message, state, number, *, instant=False, target=None):
+    from database.age_access import allowed as age_allowed, preferences
+    from services.instant import enabled
+
     info = get_movie_from_numb(number)
-    if not info or not age_allowed(call.from_user.id, info):
+    if not info or not age_allowed(message.chat.id, info):
+        await message.answer('Карточка недоступна при текущих настройках.')
+        return
+    if instant and (preferences(message.chat.id)['max_age'] != 18 or not enabled(message.chat.id)):
+        await message.answer('Быстрая выдача сейчас недоступна при ваших настройках.')
         return
     await state.finish()
     await state.update_data(request_kind=info['content_type'], request_selected={
         'title': info['movie_title'], 'tmdb_id': None}, request_season=0, request_episode=0,
-        request_voice="", request_expected="", request_verification="")
+        request_voice="", request_expected="", request_verification="", request_instant=instant, request_target=target)
     # Resolve metadata through the same user-confirmed search used by new requests.
-    await candidates(call.message, state, info['movie_title'])
+    await candidates(message, state, info['movie_title'])

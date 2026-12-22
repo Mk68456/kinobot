@@ -349,6 +349,41 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('/tma/api/home', paths)
 
 
+    async def test_poster_uses_https_url_or_telegram_media(self):
+        external = add_new_movie('Постер по ссылке', poster_image='https://image.tmdb.org/t/p/w500/demo.jpg')
+        telegram = add_new_movie('Постер из Telegram', poster_image='telegram-poster')
+        for number in (external, telegram):
+            self._rate(number, '12+')
+        _, catalog = await self.get('/tma/api/catalog', self.headers())
+        self.assertEqual([item['poster'] for item in catalog['items']], [
+            'https://image.tmdb.org/t/p/w500/demo.jpg', '/tma/media/telegram-poster',
+        ])
+
+    async def test_external_search_and_project_card_respect_age_gate(self):
+        from database.age_access import confirm_adult
+        existing = add_new_movie('Уже есть (2022)')
+        self._rate(existing, '12+')
+        found = {'tmdb_id': 9, 'title': 'Нет в боте', 'year': '2022',
+                 'poster_url': 'https://image.tmdb.org/t/p/w500/demo.jpg', 'overview': 'Описание'}
+        headers = self.headers()
+        path = '/tma/api/external?q=demo'
+        with patch('services.tmdb.TMDB_API_KEY', 'test'), \
+             patch('services.tmdb.search', AsyncMock(side_effect=[
+                 [found, {'tmdb_id': 10, 'title': 'Уже есть', 'year': '2022'}], []
+             ])) as lookup, patch('services.tmdb.details', AsyncMock(return_value=found)), \
+             patch('services.instant.enabled', return_value=True):
+            self.assertEqual((await self.get(path, headers))[0], 403)
+            lookup.assert_not_awaited()
+            confirm_adult(123)
+            code, result = await self.get(path, headers)
+            self.assertEqual(code, 200)
+            self.assertEqual([item['number'] for item in result['items']], ['external:movie:9'])
+            code, card = await self.get('/tma/api/external/movie/9', headers)
+            self.assertEqual(code, 200)
+            self.assertEqual(card['description'], 'Описание')
+            self.assertTrue(card['instant_available'])
+
+
 class WelcomeTmaButtonTests(unittest.TestCase):
     def test_button_appears_when_enabled(self):
         from services.welcome import send_welcome
@@ -361,6 +396,8 @@ class WelcomeTmaButtonTests(unittest.TestCase):
             markup = bot.send_message.call_args.kwargs['reply_markup']
             buttons = [button for row in markup.inline_keyboard for button in row]
             self.assertTrue(any(getattr(button, 'web_app', None) for button in buttons))
+            self.assertFalse(any((button.callback_data or '').startswith('vf:') for button in buttons))
+            self.assertIn('catalog:all', [button.callback_data for button in buttons])
 
         database.open(':memory:')
         with contextlib.redirect_stdout(io.StringIO()):

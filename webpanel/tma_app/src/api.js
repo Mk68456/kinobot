@@ -23,6 +23,9 @@ export const api = {
   search: (query, type) =>
     call('/search?q=' + encodeURIComponent(query) + '&type=' + encodeURIComponent(type || 'all')),
   movie: (number) => call('/movie/' + number),
+  random: () => call('/random'),
+  searchExternal: (query) => call('/external?q=' + encodeURIComponent(query)),
+  project: (kind, id) => call('/external/' + kind + '/' + id),
   wishlist: () => call('/wishlist'),
   toggleWish: (number, on) => call('/wishlist', { method: 'POST', body: { number, on } }),
   feedback: (number, state) => call('/feedback', { method: 'POST', body: { number, state } }),

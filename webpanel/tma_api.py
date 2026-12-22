@@ -1,4 +1,5 @@
 """Telegram Mini App: JSON API с авторизацией через initData."""
+import asyncio
 import io
 import json
 import logging
@@ -14,6 +15,7 @@ from aiogram.utils.web_app import safe_parse_webapp_init_data
 from database.connection import database
 from database import age_access, categories, people, progress, stats, viewer_feed, wishlist
 from database.search import get_movie_from_numb, get_movies_by_title
+from services import instant, tmdb
 from services.subscriptions import check_subscription
 
 logger = logging.getLogger(__name__)
@@ -96,13 +98,26 @@ async def _json(request):
     return value
 
 
+def _poster_url(value):
+    if not value:
+        return None
+    try:
+        url = urlsplit(value)
+        if url.scheme == "https" and url.hostname and not (url.username or url.password):
+            return value
+    except ValueError:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        return f"/tma/media/{quote(value, safe='')}"
+    return None
+
+
 def _item(number, title, info=None):
     info = info or get_movie_from_numb(number) or {}
-    poster = info.get("poster_image")
     return {
         "number": number,
         "title": title or info.get("movie_title"),
-        "poster": f"/tma/media/{quote(poster, safe='')}" if poster else None,
+        "poster": _poster_url(info.get("poster_image")),
         "kp": info.get("rating_kp"),
         "imdb": info.get("rating_imdb"),
         "age_rating": info.get("age_rating"),
@@ -128,6 +143,7 @@ async def home(request):
         "user_id": user_id,
         "bot_username": bot_username,
         "prefs": age_access.preferences(user_id),
+        "external_search": bool(tmdb.TMDB_API_KEY),
         "sections": [
             {"key": s["key"], "title": s["title"], "emoji": s["emoji"]} for s in enabled_sections()
         ],
@@ -190,6 +206,76 @@ async def search(request):
     return web.json_response({"items": items})
 
 
+def _external_access(user_id):
+    if age_access.preferences(user_id)["max_age"] != 18:
+        raise web.HTTPForbidden(reason="Поиск вне каталога доступен при настройке 18+ в профиле.")
+    if not tmdb.TMDB_API_KEY:
+        raise web.HTTPServiceUnavailable(reason="Поиск вне каталога временно недоступен.")
+
+
+def _project(kind, card):
+    tmdb_id = card["tmdb_id"]
+    return {
+        "number": f"external:{kind}:{tmdb_id}",
+        "tmdb_id": tmdb_id,
+        "title": card["title"],
+        "year": card.get("year"),
+        "poster": _poster_url(card.get("poster_url")),
+        "content_type": kind,
+        "description": card.get("overview"),
+    }
+
+
+def _already_in_catalog(kind, card):
+    from services.provider_catalog import identity
+
+    payload = {"content_type": kind, "title": card["title"], "year": card.get("year") or ""}
+    if database.execute("SELECT 1 FROM ProviderTitles WHERE identity=?", (identity(payload),)).fetchone():
+        return True
+    title = card["title"].casefold()
+    year = card.get("year")
+    same_year = f"{title} ({year})"
+    for stored, _number in get_movies_by_title(card["title"], content_type=kind):
+        if stored.casefold().strip() in (title, same_year):
+            return True
+    return False
+
+
+async def external_search(request):
+    user_id = request["viewer_id"]
+    _external_access(user_id)
+    query = request.query.get("q", "").strip()
+    if not 2 <= len(query) <= 160:
+        raise ValueError("Введите от 2 до 160 символов.")
+    match = re.fullmatch(r"(.*?)\s*\(?((?:19|20)\d{2})\)?", query)
+    title = match[1].strip() if match else query
+    if len(title) < 2:
+        return web.json_response({"items": []})
+    kinds = ("movie", "series")
+    results = await asyncio.gather(*(tmdb.search(title, kind, limit=8) for kind in kinds))
+    cards = [_project(kind, card) for kind, matches in zip(kinds, results) for card in matches
+             if (not match or str(card.get("year")) == match[2]) and not _already_in_catalog(kind, card)]
+    return web.json_response({"items": cards})
+
+
+async def external_project(request):
+    user_id = request["viewer_id"]
+    _external_access(user_id)
+    kind, raw_id = request.match_info["kind"], request.match_info["tmdb_id"]
+    if kind not in ("movie", "series") or not re.fullmatch(r"[1-9][0-9]{0,14}", raw_id):
+        raise web.HTTPNotFound(reason="Произведение не найдено.")
+    card = await tmdb.details(int(raw_id), kind)
+    if not card:
+        raise web.HTTPNotFound(reason="Произведение не найдено.")
+    return web.json_response({**_project(kind, card), "instant_available": instant.enabled(user_id)})
+
+
+async def random_movie(request):
+    user_id = request["viewer_id"]
+    cards = viewer_feed.new_releases(limit=1, user_id=user_id, random_order=True)
+    return web.json_response({"number": cards[0][0] if cards else None})
+
+
 def _groups(user_id, number, content_type):
     if content_type == "series":
         cats = categories.get_seasons_by_movie(number)
@@ -239,6 +325,8 @@ async def movie(request):
         "description": info.get("card_description"),
         "trailer": info.get("movie_trailer") if age_allowed else None,
         "age_allowed": age_allowed,
+        "instant_available": age_allowed and age_access.preferences(user_id)["max_age"] == 18
+        and instant.enabled(user_id),
         "wishlist": wishlist.has(user_id, number),
         "feedback": wishlist.feedback_state(user_id, number),
         "watched": progress.is_watched(user_id, number, item["content_type"]),
@@ -399,9 +487,17 @@ async def age_set(request):
     return web.json_response(age_access.preferences(user_id))
 
 
+class _PosterBuffer(io.BytesIO):
+    def write(self, data):
+        if self.tell() + len(data) > MAX_POSTER_BYTES:
+            raise ValueError("Oversized catalog poster")
+        return super().write(data)
+
+
 async def media(request):
     file_id = request.match_info["file_id"]
-    if not database.execute("SELECT 1 FROM Movies WHERE poster_image=? LIMIT 1", (file_id,)).fetchone():
+    if (not re.fullmatch(r"[A-Za-z0-9_-]+", file_id)
+            or not database.execute("SELECT 1 FROM Movies WHERE poster_image=? LIMIT 1", (file_id,)).fetchone()):
         raise web.HTTPNotFound(reason="Постер недоступен.")
     cache = request.app["tma_media"]
     cached = cache.get(file_id)
@@ -414,9 +510,9 @@ async def media(request):
             bot = request.app["contest_bot"]
             file = await bot.get_file(file_id)
             content_type = _IMAGE_TYPES.get(Path(file.file_path).suffix.lower())
-            if not content_type or not file.file_size or file.file_size > MAX_POSTER_BYTES:
+            if not content_type or (file.file_size or 0) > MAX_POSTER_BYTES:
                 raise ValueError("Invalid catalog poster")
-            result = await bot.download_file(file.file_path, destination=io.BytesIO())
+            result = await bot.download_file(file.file_path, destination=_PosterBuffer(), timeout=10)
             body = result.getvalue()
             if len(body) > MAX_POSTER_BYTES:
                 raise ValueError("Oversized catalog poster")
@@ -478,6 +574,9 @@ def configure(app, bot, config, public_url):
         web.get("/tma/api/home", _viewer(home)),
         web.get("/tma/api/catalog", _viewer(catalog)),
         web.get("/tma/api/search", _viewer(search)),
+        web.get("/tma/api/external", _viewer(external_search)),
+        web.get("/tma/api/external/{kind}/{tmdb_id}", _viewer(external_project)),
+        web.get("/tma/api/random", _viewer(random_movie)),
         web.get("/tma/api/movie/{number}", _viewer(movie)),
         web.get("/tma/api/profile", _viewer(profile_get)),
         web.post("/tma/api/profile", _viewer(profile_name)),

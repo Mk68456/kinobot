@@ -141,7 +141,7 @@ function AgeBlock({ prefs, onChange }) {
   )
 }
 
-export default function Profile({ onOpen }) {
+export default function Profile({ onOpen, onAgeChange }) {
   const [data, setData] = useState(null)
   const [list, setList] = useState('wishlist')
   const [items, setItems] = useState(null)
@@ -175,7 +175,10 @@ export default function Profile({ onOpen }) {
         <Stat value={counts.episodes} label="серий" />
         <Stat value={counts.series} label="сериалов" />
       </div>
-      <AgeBlock prefs={data.age} onChange={(age) => setData({ ...data, age })} />
+      <AgeBlock prefs={data.age} onChange={(age) => {
+        setData({ ...data, age })
+        onAgeChange(age)
+      }} />
       <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
         {LISTS.map((entry) => (
           <button key={entry.key} onClick={() => setList(entry.key)}

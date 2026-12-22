@@ -612,6 +612,20 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             opened.assert_awaited_once_with(123, 123, number)
         self.assertIsNone((await self.dp.current_state(chat=123, user=123).get_data())["pending_movie"])
 
+    async def test_tma_series_link_preselects_episode_for_request_and_instant_delivery(self):
+        card = {'tmdb_id': 42, 'title': 'Тестовый сериал', 'year': '2020'}
+        with patch('handlers.start.check_user_sub', AsyncMock(return_value=True)), \
+             patch('handlers.users.content_requests.details', AsyncMock(return_value=card)), \
+             patch('handlers.users.content_requests.verify_target', AsyncMock(return_value=True)), \
+             patch('handlers.users.content_requests.ask_voice', AsyncMock()) as ask_voice, \
+             patch('services.instant.enabled', return_value=True):
+            for action in ('r', 'i'):
+                await self.send(123, text=f'/start tma_{action}_s_42_2_4')
+                data = await self.dp.current_state(chat=123, user=123).get_data()
+                self.assertEqual((data['request_season'], data['request_episode']), (2, 4))
+                self.assertEqual(data['request_instant'], action == 'i')
+            self.assertEqual(ask_voice.await_count, 2)
+
     async def test_movie_deep_link_opens_directly_for_subscriber(self):
         with (
             patch("handlers.start.check_user_sub", AsyncMock(return_value=True)),

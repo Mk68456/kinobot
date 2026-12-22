@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { api, backButton } from './api'
 import { ErrorBox, Grid, Rail, Spinner } from './ui'
-import Movie from './movie'
+import Movie, { ExternalProject } from './movie'
 import Profile from './profile'
 
 const TABS = [
@@ -14,9 +14,29 @@ const TABS = [
 ]
 
 function Home({ data, onOpen }) {
+  const [randomError, setRandomError] = useState('')
+  const [randomBusy, setRandomBusy] = useState(false)
+  const openRandom = async () => {
+    setRandomBusy(true)
+    setRandomError('')
+    try {
+      const result = await api.random()
+      if (result.number) onOpen(result.number)
+      else setRandomError('Подходящих карточек пока нет.')
+    } catch (e) {
+      setRandomError(e.message)
+    } finally {
+      setRandomBusy(false)
+    }
+  }
   if (!data) return <Spinner />
   return (
     <>
+      <button onClick={openRandom} disabled={randomBusy}
+        className="mx-4 rounded-lg border border-edge bg-panel px-3 py-2 text-sm disabled:opacity-40">
+        🎲 Случайная карточка
+      </button>
+      {randomError && <ErrorBox text={randomError} />}
       <Rail title="➡️ Продолжить" items={data.continue} onOpen={onOpen} />
       <Rail title="✨ Для вас" items={data.foryou} onOpen={onOpen} />
       {(data.liked || []).length > 0 && <Rail title="👍 Понравилось" items={data.liked} onOpen={onOpen} />}
@@ -80,11 +100,16 @@ function Catalog({ sections, onOpen }) {
   )
 }
 
-function Search({ onOpen }) {
+function Search({ onOpen, externalAvailable, maxAge }) {
   const [query, setQuery] = useState('')
   const [items, setItems] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  const [external, setExternal] = useState(null)
+  const [externalBusy, setExternalBusy] = useState(false)
+  const [externalError, setExternalError] = useState('')
+  const canSearchExternal = externalAvailable && maxAge === 18
 
   useEffect(() => {
     setItems(null)
@@ -109,11 +134,29 @@ function Search({ onOpen }) {
     }
   }, [query])
 
+  const findExternal = async () => {
+    setExternalBusy(true)
+    setExternalError('')
+    try {
+      setExternal(await api.searchExternal(query))
+    } catch (e) {
+      setExternalError(e.message)
+    } finally {
+      setExternalBusy(false)
+    }
+  }
+
+
   return (
     <div>
       <input
         value={query} maxLength={160}
-        onChange={(e) => setQuery(e.target.value)}
+        disabled={externalBusy}
+        onChange={(e) => {
+          setQuery(e.target.value)
+          setExternal(null)
+          setExternalError('')
+        }}
         placeholder="Название фильма или сериала"
         className="w-full rounded-xl border border-edge bg-panel px-4 py-3 text-sm outline-none placeholder:text-white/35 focus:border-neon"
       />
@@ -121,6 +164,21 @@ function Search({ onOpen }) {
       {error && <ErrorBox text={error} />}
       {items && items.length > 0 && <div className="mt-4"><Grid items={items} onOpen={onOpen} /></div>}
       {items && items.length === 0 && !busy && <p className="mt-6 text-center text-sm text-white/50">Ничего не найдено.</p>}
+      {canSearchExternal && query.trim().length >= 2 && (
+        <button onClick={findExternal} disabled={externalBusy}
+          className="mx-4 mt-4 rounded-lg border border-edge bg-panel px-3 py-2 text-sm disabled:opacity-40">
+          Поиск вне каталога
+        </button>
+      )}
+      {externalBusy && <Spinner />}
+      {externalError && <ErrorBox text={externalError} />}
+      {external && (
+        <section className="mt-4">
+          <h2 className="mb-3 px-4 font-semibold">Вне каталога</h2>
+          {external.items.length > 0 ? <Grid items={external.items} onOpen={onOpen} /> :
+            <p className="px-4 text-sm text-white/55">Ничего не найдено.</p>}
+        </section>
+      )}
     </div>
   )
 }
@@ -205,13 +263,17 @@ export default function App() {
 
       {tab === 'home' && <Home data={home} onOpen={open} />}
       {tab === 'catalog' && <Catalog sections={home ? home.sections : []} onOpen={open} />}
-      {tab === 'search' && <Search onOpen={open} />}
+      {tab === 'search' && <Search onOpen={open} externalAvailable={home?.external_search} maxAge={home?.prefs?.max_age} />}
       {tab === 'wishlist' && <Wishlist key={selected === null ? "list" : "card"} onOpen={open} />}
-      {tab === 'profile' && <Profile onOpen={open} />}
+      {tab === 'profile' && <Profile onOpen={open} onAgeChange={(prefs) => setHome((current) => ({ ...current, prefs }))} />}
 
       <AnimatePresence>
-        {selected !== null && (
-          <Movie key={selected} number={selected} botUsername={home ? home.bot_username : ''}
+        {typeof selected === 'string' && (
+          <ExternalProject key={selected} selection={selected} botUsername={home?.bot_username}
+            onClose={() => setSelected(null)} />
+        )}
+        {typeof selected === 'number' && (
+          <Movie key={selected} number={selected} botUsername={home?.bot_username}
             onClose={() => setSelected(null)} onOpen={open} />
         )}
       </AnimatePresence>

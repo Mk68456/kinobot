@@ -47,6 +47,19 @@ async def start_command_handler(message: types.Message, state):
         stage = "check_subscription"
         logger.info("START checking subscription user=%s", user_id)
         subscribed = bool(await check_user_sub(message))
+        request_link = re.fullmatch(r'tma_([ri])_([cms])_([1-9][0-9]{0,14})(?:_([1-9][0-9]{0,2})_([1-9][0-9]{0,3}))?', payload)
+        if request_link and subscribed:
+            from handlers.users.content_requests import open_catalog_request, open_project_request
+
+            action, source, raw_id, season, episode = request_link.groups()
+            target = (int(season), int(episode)) if season else None
+            instant = action == 'i'
+            if source == 'c':
+                await open_catalog_request(message, state, int(raw_id), instant=instant, target=target)
+            else:
+                kind = 'series' if source == 's' else 'movie'
+                await open_project_request(message, state, kind, int(raw_id), instant=instant, target=target)
+            return
         match = re.fullmatch(r'movie_([1-9][0-9]{0,14})', message.get_args() or '')
         if match:
             number = int(match[1])

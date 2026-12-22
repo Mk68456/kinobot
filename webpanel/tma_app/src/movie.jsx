@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { api, openExternal } from './api'
-import { ErrorBox, Grid, Spinner } from './ui'
+import { Cover, ErrorBox, Grid, Spinner } from './ui'
 
 function Action({ active, onClick, children, tone = 'neon' }) {
   const on = tone === 'warn' ? 'bg-warn/25 border-warn/70 text-white' : 'bg-neon/25 border-neon/70 text-white'
@@ -21,6 +21,86 @@ function Episode({ episode, onToggle, disabled }) {
         {episode.watched ? '✅' : '⬜'}
       </span>
     </button>
+  )
+}
+
+function ProjectActions({ card, botUsername, source, number }) {
+  const [season, setSeason] = useState('')
+  const [episode, setEpisode] = useState('')
+  if (!botUsername) return null
+  const series = card.content_type === 'series'
+  const exactEpisode = series && (+season > 0) && (+episode > 0)
+  const incompleteEpisode = series && Boolean(season || episode) && !exactEpisode
+  const target = exactEpisode ? '_' + Number(season) + '_' + Number(episode) : ''
+  const link = (action) => 'https://t.me/' + botUsername + '?start=tma_' + action + '_' + source + '_' + number + target
+  return (
+    <section className="mx-4 mt-4 space-y-3 rounded-xl border border-edge bg-panel p-3">
+      {series && (
+        <div className="grid grid-cols-2 gap-2">
+          {[['Сезон', season, setSeason, 3], ['Серия', episode, setEpisode, 4]].map(([label, value, setValue, size]) => (
+            <label key={label} className="text-sm text-white/75">
+              {label}
+              <input inputMode="numeric" value={value}
+                onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, '').slice(0, size))}
+                className="mt-1 w-full rounded-lg border border-edge bg-ink px-3 py-2" />
+            </label>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button disabled={incompleteEpisode} onClick={() => openExternal(link('r'))}
+          className="rounded-lg border border-edge px-3 py-2 text-sm disabled:opacity-40">
+          {source !== 'c' ? 'Запросить добавление' : series ? 'Запросить серию или озвучку' : 'Запросить озвучку'}
+        </button>
+        {card.instant_available && (
+          <button disabled={incompleteEpisode} onClick={() => openExternal(link('i'))}
+            className="rounded-lg bg-neon px-3 py-2 text-sm font-bold text-ink disabled:opacity-40">
+            Получить сразу
+          </button>
+        )}
+      </div>
+      <p className="text-xs text-white/55">Выбор озвучки и подтверждение в Telegram-боте.</p>
+    </section>
+  )
+}
+
+export function ExternalProject({ selection, botUsername, onClose }) {
+  const [card, setCard] = useState(null)
+  const [error, setError] = useState('')
+  const [, kind, id] = selection.split(':')
+  useEffect(() => {
+    let current = true
+    api.project(kind, id).then((value) => {
+      if (current) setCard(value)
+    }).catch((e) => {
+      if (current) setError(e.message)
+    })
+    return () => { current = false }
+  }, [kind, id])
+  return (
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      className="fixed inset-0 z-40 overflow-y-auto bg-ink pb-8">
+      <div className="sticky top-0 z-10 bg-ink px-3 py-3">
+        <button onClick={onClose} className="rounded-full border border-edge bg-panel px-3 py-1.5 text-sm">←</button>
+      </div>
+      {error && <ErrorBox text={error} />}
+      {!error && !card && <Spinner />}
+      {card && (
+        <>
+          <div className="flex gap-4 px-4">
+            <Cover item={card} className="w-32 shrink-0 self-start" />
+            <div className="min-w-0">
+              <h1 className="text-lg font-extrabold">{card.title}</h1>
+              <p className="text-sm text-white/60">
+                {kind === 'series' ? 'Сериал' : 'Фильм'}{card.year ? ' · ' + card.year : ''} · Вне каталога
+              </p>
+              {card.description && <p className="mt-2 text-sm text-white/75">{card.description}</p>}
+            </div>
+          </div>
+          <ProjectActions card={card} botUsername={botUsername} source={kind === 'series' ? 's' : 'm'} number={id} />
+        </>
+      )}
+    </motion.div>
   )
 }
 
@@ -86,9 +166,7 @@ export default function Movie({ number, botUsername, onClose, onOpen }) {
           </div>
 
           <div className="flex gap-4 px-4">
-            <div className="w-32 shrink-0 overflow-hidden rounded-xl border border-edge poster-shine">
-              {card.poster && <img src={card.poster} alt="" className="h-full w-full object-cover" />}
-            </div>
+            <Cover item={card} className="w-32 shrink-0 self-start" />
             <div className="min-w-0 pt-1">
               <p className="text-lg font-extrabold leading-tight">{card.title}</p>
               <p className="mt-1 text-sm text-white/60">
@@ -123,6 +201,8 @@ export default function Movie({ number, botUsername, onClose, onOpen }) {
               ▶️ Смотреть в Telegram-боте
             </button>
           )}
+
+          {card.age_allowed && <ProjectActions card={card} botUsername={botUsername} source="c" number={number} />}
 
           {!card.age_allowed && (
             <p className="mx-4 mt-3 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm">
