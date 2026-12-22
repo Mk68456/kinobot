@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { api, backButton } from './api'
 import { ErrorBox, Grid, Rail, Spinner } from './ui'
 import Movie, { ExternalProject } from './movie'
+import Admin from './admin'
 import Profile from './profile'
 
 const TABS = [
@@ -262,6 +263,7 @@ export default function App() {
       </header>
 
       {tab === 'home' && <Home data={home} onOpen={open} />}
+      {tab === 'admin' && <Admin />}
       {tab === 'catalog' && <Catalog sections={home ? home.sections : []} onOpen={open} />}
       {tab === 'search' && <Search onOpen={open} externalAvailable={home?.external_search} maxAge={home?.prefs?.max_age} />}
       {tab === 'wishlist' && <Wishlist key={selected === null ? "list" : "card"} onOpen={open} />}
@@ -280,7 +282,7 @@ export default function App() {
 
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-edge bg-ink/90 backdrop-blur">
         <div className="mx-auto flex max-w-2xl">
-          {TABS.map((item) => (
+          {(home?.admin_role ? [...TABS, { key: 'admin', title: 'Управление', icon: '⚙️' }] : TABS).map((item) => (
             <button key={item.key} onClick={() => setTab(item.key)}
               className={'flex-1 px-1 py-3 text-[11px] ' + (tab === item.key ? 'text-white' : 'text-white/45')}>
               <span className="block text-lg leading-none">{item.icon}</span>

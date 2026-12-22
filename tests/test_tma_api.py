@@ -384,6 +384,45 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(card['instant_available'])
 
 
+    async def test_admin_requires_signed_identity_and_creator_requires_config_owner(self):
+        from database import administrators, people
+
+        people.add_user(222)
+        people.add_user(123)
+        people.add_user(333)
+        self.assertEqual(people.project_code(123), 'KT_00002')
+        self.assertEqual((await self.get('/tma/api/admin'))[0], 401)
+        with patch('database.administrators.owners', return_value={222}):
+            self.assertEqual((await self.get('/tma/api/admin', self.headers(123)))[0], 403)
+        with patch('database.administrators.owners', return_value={123, 222}):
+            administrators.change(123, 333, add=True)
+            _, ordinary = await self.get('/tma/api/home', self.headers(333))
+            self.assertEqual(ordinary['admin_role'], 'admin')
+            self.assertEqual((await self.get('/tma/api/admin/settings', self.headers(222)))[0], 403)
+            self.assertEqual((await self.get('/tma/api/admin/settings', self.headers(333)))[0], 403)
+            code, creator = await self.get('/tma/api/admin', self.headers(123))
+            self.assertEqual((code, creator['role']), (200, 'creator'))
+            code, _ = await self.post('/tma/api/admin/settings', {
+                'instant_mode': 'pilot', 'automatic': True, 'publication_age': '',
+            }, self.headers(123))
+            self.assertEqual(code, 400)
+            code, result = await self.post('/tma/api/admin/settings', {
+                'instant_mode': 'pilot', 'automatic': False, 'publication_age': '',
+            }, self.headers(123))
+            self.assertEqual((code, result['instant_mode']), (200, 'pilot'))
+            code, batch = await self.post('/tma/api/admin/batches', {
+                'title': 'Тестовый сериал', 'content_type': 'series', 'year': '2022',
+            }, self.headers(333))
+            self.assertEqual((code, batch['status']), (201, 'queued'))
+            path = '/tma/api/admin/batches/' + batch['id']
+            self.assertEqual((await self.get(path, self.headers(222)))[0], 404)
+            self.assertEqual((await self.get(path, self.headers(123)))[0], 200)
+            code, _ = await self.post('/tma/api/admin/administrators',
+                                      {'code': 'KT_00003', 'add': False}, self.headers(123))
+            self.assertEqual(code, 200)
+            self.assertEqual((await self.get(path, self.headers(333)))[0], 403)
+
+
 class WelcomeTmaButtonTests(unittest.TestCase):
     def test_button_appears_when_enabled(self):
         from services.welcome import send_welcome

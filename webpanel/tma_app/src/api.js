@@ -18,6 +18,13 @@ async function call(path, options = {}) {
 
 export const api = {
   home: () => call('/home'),
+  admin: () => call('/admin'),
+  adminCreate: (body) => call('/admin/batches', { method: 'POST', body }),
+  adminBatch: (id) => call('/admin/batches/' + id),
+  adminAction: (id, body) => call('/admin/batches/' + id, { method: 'POST', body }),
+  adminSettings: () => call('/admin/settings'),
+  adminSaveSettings: (body) => call('/admin/settings', { method: 'POST', body }),
+  adminChange: (code, add) => call('/admin/administrators', { method: 'POST', body: { code, add } }),
   catalog: (page, section, type) =>
     call('/catalog?page=' + page + '&section=' + encodeURIComponent(section) + '&type=' + encodeURIComponent(type)),
   search: (query, type) =>

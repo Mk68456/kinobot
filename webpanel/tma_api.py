@@ -44,13 +44,13 @@ def bot_token(bot):
     return getattr(config, "BOT_TOKEN", "")
 
 
-def _auth_user(request):
+def _auth_user(request, *, allow_preview=True):
     """ID пользователя из подписанного initData, со сроком давности 24 часа."""
     header = request.headers.get("Authorization", "")
     if not header.startswith("tma ") or not header[4:].strip():
         dev = request.app.get("tma_dev_user")
         if (
-            dev and not header and request.remote in ("127.0.0.1", "::1")
+            allow_preview and dev and not header and request.remote in ("127.0.0.1", "::1")
             and urlsplit("//" + request.host).hostname in LOCAL_HOSTS
             and not any(name.lower() == "forwarded" or name.lower().startswith("x-forwarded-")
                         for name in request.headers)
@@ -86,12 +86,12 @@ def _viewer(handler):
     return authorized
 
 
-async def _json(request):
+async def _json(request, limit=4096):
     payload = bytearray()
     async for chunk in request.content.iter_chunked(4096):
         payload.extend(chunk)
-        if len(payload) > 4096:
-            raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(payload))
+        if len(payload) > limit:
+            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=len(payload))
     value = json.loads(payload)
     if not isinstance(value, dict):
         raise ValueError("Ожидается объект запроса.")
@@ -133,6 +133,7 @@ def _feed(rows):
 async def home(request):
     user_id = request["viewer_id"]
     from database.catalog_sections import enabled_sections
+    from webpanel.tma_admin import role
     bot_username = ""
     try:
         me = await request.app["contest_bot"].me
@@ -144,6 +145,7 @@ async def home(request):
         "bot_username": bot_username,
         "prefs": age_access.preferences(user_id),
         "external_search": bool(tmdb.TMDB_API_KEY),
+        "admin_role": role(user_id) if request.get("tma_user_info") else None,
         "sections": [
             {"key": s["key"], "title": s["title"], "emoji": s["emoji"]} for s in enabled_sections()
         ],
@@ -588,3 +590,5 @@ def configure(app, bot, config, public_url):
         web.get("/tma/api/age", _viewer(age_get)),
         web.post("/tma/api/age", _viewer(age_set)),
     ])
+    from webpanel.tma_admin import configure as configure_admin
+    configure_admin(app)

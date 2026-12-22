@@ -1,0 +1,162 @@
+"""Administrative Mini App routes with an independently checked Telegram identity."""
+import re
+
+from aiohttp import web
+
+from database import administrators, instant_settings, provider_batches, stats
+from database.connection import database
+from services import provider_catalog
+
+
+def role(user_id):
+    # Project codes are sequential. A code alone must not grant administrative access.
+    owners = administrators.owners()
+    if user_id in owners:
+        if stats.find_user_by_code('KT_00002') == user_id:
+            return 'creator'
+        return 'admin'
+    return 'admin' if user_id in administrators.additional() else None
+
+
+def _authorized(handler, *, creator_only=False):
+    from webpanel.tma_api import _auth_user
+
+    async def authorized(request):
+        actor = _auth_user(request, allow_preview=False)
+        privilege = role(actor)
+        if not privilege or creator_only and privilege != 'creator':
+            raise web.HTTPForbidden(reason='Недостаточно прав для этого действия.')
+        request['admin_id'] = actor
+        request['admin_role'] = privilege
+        return await handler(request)
+
+    return authorized
+
+
+def _scope(request):
+    return None if request['admin_role'] == 'creator' else request['admin_id']
+
+
+def _public_batch(batch, *, include_choices=False):
+    payload = batch['payload']
+    result = {key: batch[key] for key in ('id', 'status', 'counts', 'publication', 'error', 'skipped')}
+    result.update({k: payload[k] for k in ('title', 'year', 'content_type')})
+    if include_choices and batch['status'] == 'selecting':
+        result['choices'] = provider_batches.variant_choices(batch)
+    return result
+
+
+async def dashboard(request):
+    return web.json_response({
+        'role': request['admin_role'],
+        'enabled': instant_settings.effective()[0],
+        'batches': [_public_batch(batch) for batch in provider_batches.recent(_scope(request))],
+    })
+
+
+async def create_batch(request):
+    from webpanel.tma_api import _json
+
+    if not instant_settings.effective()[0]:
+        raise ValueError('Массовая загрузка выключена в настройках быстрой выдачи.')
+    data = await _json(request)
+    title, year, kind = data.get('title'), data.get('year'), data.get('content_type')
+    if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 180
+            or not isinstance(year, str) or not re.fullmatch(r'(?:19|20)[0-9]{2}', year)
+            or kind not in ('movie', 'series')):
+        raise ValueError('Укажите название, тип проекта и четырёхзначный год.')
+    with database.transaction():
+        batch = provider_batches.create(request['admin_id'], {
+            'title': title.strip(), 'year': year, 'query': title.strip(), 'content_type': kind,
+            'select_variants': True,
+        })
+        batch = provider_batches.control(batch['id'], request['admin_id'], 'start')
+    return web.json_response(_public_batch(batch), status=201)
+
+
+def _batch(request):
+    batch = provider_batches.get(request.match_info['id'], _scope(request))
+    if not batch:
+        raise web.HTTPNotFound(reason='Партия не найдена.')
+    return batch
+
+
+async def batch_detail(request):
+    return web.json_response(_public_batch(_batch(request), include_choices=True))
+
+
+async def batch_action(request):
+    from webpanel.tma_api import _json
+
+    batch = _batch(request)
+    data = await _json(request, limit=256_000)
+    action = data.get('action')
+    if action == 'select':
+        if not instant_settings.effective()[0]:
+            raise ValueError('Массовая загрузка выключена.')
+        updated = provider_batches.confirm_selection(batch['id'], batch['admin_id'], data.get('choices'))
+    elif action in ('start', 'pause', 'resume', 'retry', 'cancel'):
+        if action in ('start', 'resume', 'retry') and not instant_settings.effective()[0]:
+            raise ValueError('Массовая загрузка выключена.')
+        updated = provider_batches.control(batch['id'], batch['admin_id'], action, require_selection=True)
+    else:
+        raise ValueError('Неизвестное действие.')
+    return web.json_response(_public_batch(updated, include_choices=True))
+
+
+def _settings():
+    automatic, age = provider_catalog.policy()
+    members = []
+    owners = administrators.owners()
+    for user_id in sorted(owners | administrators.additional()):
+        row = database.execute('SELECT project_code, username FROM Users WHERE id=?', (user_id,)).fetchone()
+        code, username = row if row else (None, None)
+        members.append({'code': code, 'username': username, 'role': role(user_id),
+                        'config_owner': user_id in owners})
+    return {'instant_mode': instant_settings.mode(), 'automatic': automatic,
+            'publication_age': age, 'administrators': members}
+
+
+async def settings_get(request):
+    return web.json_response(_settings())
+
+
+async def settings_save(request):
+    from webpanel.tma_api import _json
+
+    data = await _json(request)
+    automatic, age, mode = data.get('automatic'), data.get('publication_age'), data.get('instant_mode')
+    if automatic is True and not age:
+        raise ValueError('Укажите возрастную маркировку новых карточек.')
+    if not isinstance(mode, str):
+        raise ValueError('Неизвестный режим быстрой выдачи.')
+    with database.transaction():
+        provider_catalog.set_policy(automatic, age)
+        instant_settings.set_mode(mode, request['admin_id'])
+    return web.json_response(_settings())
+
+
+async def administrator_change(request):
+    from webpanel.tma_api import _json
+
+    data = await _json(request)
+    code, add = data.get('code'), data.get('add')
+    if not isinstance(code, str) or not re.fullmatch(r'KT_[0-9]{5,19}', code, re.IGNORECASE) or type(add) is not bool:
+        raise ValueError('Укажите код пользователя вида KT_00003.')
+    user_id = stats.find_user_by_code(code)
+    if user_id is None:
+        raise ValueError('Пользователь не найден.')
+    administrators.change(request['admin_id'], user_id, add=add)
+    return web.json_response(_settings())
+
+
+def configure(app):
+    app.add_routes([
+        web.get('/tma/api/admin', _authorized(dashboard)),
+        web.post('/tma/api/admin/batches', _authorized(create_batch)),
+        web.get('/tma/api/admin/batches/{id}', _authorized(batch_detail)),
+        web.post('/tma/api/admin/batches/{id}', _authorized(batch_action)),
+        web.get('/tma/api/admin/settings', _authorized(settings_get, creator_only=True)),
+        web.post('/tma/api/admin/settings', _authorized(settings_save, creator_only=True)),
+        web.post('/tma/api/admin/administrators', _authorized(administrator_change, creator_only=True)),
+    ])

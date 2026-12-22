@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 
 export function Spinner() {
@@ -62,19 +62,85 @@ export function Poster({ item, onOpen, width = 'w-32' }) {
   )
 }
 
-export function Rail({ title, items, onOpen, action }) {
-  if (!items || !items.length) return null
+function ProjectRail({ items, title, onOpen, action }) {
+  const track = useRef(null)
+  const drag = useRef(null)
+  const dragged = useRef(false)
+  const [edges, setEdges] = useState({ left: false, right: false })
+  const sync = () => {
+    const node = track.current
+    setEdges({ left: node.scrollLeft > 2, right: node.scrollLeft + node.clientWidth < node.scrollWidth - 2 })
+  }
+
+  useEffect(() => {
+    const resize = new ResizeObserver(sync)
+    resize.observe(track.current)
+    sync()
+    return () => resize.disconnect()
+  }, [items.length])
+
+  const scroll = (direction) => {
+    const node = track.current
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    node.scrollBy({ left: direction * node.clientWidth * 0.85, behavior: reducedMotion ? 'instant' : 'smooth' })
+  }
+
+  const endDrag = () => { drag.current = null }
   return (
     <section className="mt-6">
-      <div className="mb-2 flex items-center justify-between px-4">
+      <div className="mb-2 flex items-center justify-between gap-2 px-4">
         <h2 className="text-base font-bold">{title}</h2>
-        {action}
+        <div className="flex items-center gap-2">
+          {action}
+          {(edges.left || edges.right) && [-1, 1].map(direction => (
+            <button type="button" key={direction}
+              aria-label={direction < 0 ? 'Прокрутить влево: ' + title : 'Прокрутить вправо: ' + title}
+              className="h-8 w-8 rounded-full border border-edge bg-panel disabled:opacity-30"
+              disabled={direction < 0 ? !edges.left : !edges.right}
+              onClick={() => scroll(direction)}>{direction < 0 ? '←' : '→'}</button>
+          ))}
+        </div>
       </div>
-      <div className="no-scrollbar flex gap-3 overflow-x-auto px-4 pb-1">
+      <div ref={track} aria-label={title} tabIndex={0} role="group" onScroll={sync}
+        className="no-scrollbar flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 select-none"
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+          e.preventDefault()
+          scroll(e.key === 'ArrowLeft' ? -1 : 1)
+        }}
+        onDragStart={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          dragged.current = false
+          if (e.pointerType === 'mouse' && e.button === 0) {
+            drag.current = { x: e.clientX, start: e.currentTarget.scrollLeft }
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!drag.current || !(e.buttons & 1)) return
+          const delta = e.clientX - drag.current.x
+          if (!dragged.current && Math.abs(delta) < 6) return
+          if (!dragged.current) e.currentTarget.setPointerCapture(e.pointerId)
+          dragged.current = true
+          e.currentTarget.scrollLeft = drag.current.start - delta
+        }}
+        onPointerLeave={() => { if (!dragged.current) endDrag() }}
+        onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
+        onClickCapture={(e) => {
+          if (dragged.current && e.detail !== 0) {
+            e.preventDefault()
+            e.stopPropagation()
+            dragged.current = false
+          }
+        }}>
         {items.map((item) => <Poster key={item.number} item={item} onOpen={onOpen} />)}
       </div>
     </section>
   )
+}
+
+export function Rail({ title, items, onOpen, action }) {
+  if (!items?.length) return null
+  return <ProjectRail title={title} items={items} onOpen={onOpen} action={action} />
 }
 
 export function Grid({ items, onOpen }) {
