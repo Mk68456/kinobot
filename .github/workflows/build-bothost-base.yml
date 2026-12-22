@@ -35,13 +35,24 @@ jobs:
         env:
           REPOSITORY: ${{ github.repository }}
         run: |
-          image="ghcr.io/${REPOSITORY,,}-bot-api-base"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/kinotime-telegram-bot-api-base"
           tag="$image:build-${GITHUB_SHA}"
           export DOCKER_BUILDKIT=1
           docker build --platform linux/amd64 --build-arg BOT_API_BUILD_JOBS=2 \
-            --label "org.opencontainers.image.source=https://github.com/$REPOSITORY" \
+            --label "org.opencontainers.image.source=https://github.com/${REPOSITORY,,}" \
             -f deploy/Dockerfile.bothost-base -t "$tag" deploy
           printf 'BASE_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
+
+      - name: Save the compiled image before publishing
+        run: docker image save "$BASE_TAG" | gzip > telegram-bot-api-base.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiled-telegram-bot-api-base
+          path: telegram-bot-api-base.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
       - name: Publish the base image
         id: publish
@@ -49,7 +60,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$BASE_TAG"
+          if ! docker push "$BASE_TAG"; then
+            sleep 15
+            docker push "$BASE_TAG"
+          fi
           image=$(docker image inspect --format='{{index .RepoDigests 0}}' "$BASE_TAG")
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'Published base image: `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"
