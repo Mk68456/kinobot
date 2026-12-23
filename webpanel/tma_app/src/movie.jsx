@@ -77,6 +77,16 @@ function Rating({ rating, onSet, busy }) {
   )
 }
 
+function FullSeriesButton({ card, onBulk }) {
+  if (!onBulk || card.content_type !== 'series') return null
+  return (
+    <button type="button" onClick={() => onBulk(card)}
+      className="mx-4 mt-4 rounded-xl border border-neon/70 bg-neon/20 px-4 py-2 text-sm font-bold">
+      Выгрузить сериал целиком
+    </button>
+  )
+}
+
 function ProjectActions({ card, botUsername, source, number }) {
   const [season, setSeason] = useState('')
   const [episode, setEpisode] = useState('')
@@ -117,7 +127,7 @@ function ProjectActions({ card, botUsername, source, number }) {
   )
 }
 
-export function ExternalProject({ selection, botUsername, onClose, onActor }) {
+export function ExternalProject({ selection, botUsername, onClose, onActor, onBulk }) {
   const [card, setCard] = useState(null)
   const [error, setError] = useState('')
   const [, kind, id] = selection.split(':')
@@ -153,6 +163,7 @@ export function ExternalProject({ selection, botUsername, onClose, onActor }) {
             </div>
           </div>
           <ProjectActions card={card} botUsername={botUsername} source={kind === 'series' ? 's' : 'm'} number={id} />
+          <FullSeriesButton card={card} onBulk={onBulk} />
           <Cast cast={card.cast} onActor={onActor} />
         </>
       )}
@@ -160,7 +171,7 @@ export function ExternalProject({ selection, botUsername, onClose, onActor }) {
   )
 }
 
-export default function Movie({ number, botUsername, onClose, onOpen, onActor }) {
+export default function Movie({ number, botUsername, onClose, onOpen, onActor, onBulk }) {
   const [card, setCard] = useState(null)
   const [error, setError] = useState('')
   const [cast, setCast] = useState([])
@@ -277,6 +288,7 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor })
           )}
 
           {card.age_allowed && <ProjectActions card={card} botUsername={botUsername} source="c" number={number} />}
+          <FullSeriesButton card={card} onBulk={onBulk} />
 
           {card.age_allowed && <Rating rating={card.rating} onSet={rate} busy={busy} />}
           {card.age_allowed && <Cast cast={cast} onActor={onActor} />}

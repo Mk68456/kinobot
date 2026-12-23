@@ -54,22 +54,59 @@ async def dashboard(request):
     })
 
 
+async def _batch_project(data):
+    if 'catalog_number' in data:
+        number = data['catalog_number']
+        if 'tmdb_id' in data or type(number) is not int or not 0 < number < 2**63:
+            raise ValueError('Некорректная карточка сериала.')
+        row = database.execute(
+            "SELECT movie_title FROM Movies WHERE movie_number=? AND content_type='series'", (number,),
+        ).fetchone()
+        if not row or not row[0]:
+            raise web.HTTPNotFound(reason='Карточка сериала не найдена.')
+        title, stored_year = provider_catalog.split_title(row[0])
+        year = data.get('year')
+        if stored_year and year not in (None, '', stored_year):
+            raise ValueError('Год должен совпадать с годом в карточке сериала.')
+        return {'title': title, 'year': stored_year or year, 'content_type': 'series', 'catalog_number': number}
+    if 'tmdb_id' in data:
+        from services import tmdb
+
+        number = data['tmdb_id']
+        if type(number) is not int or not 0 < number < 10**15:
+            raise ValueError('Некорректная карточка TMDB.')
+        card = await tmdb.details(number, 'series')
+        if not card:
+            raise web.HTTPNotFound(reason='Сериал в TMDB не найден.')
+        return {
+            'title': card['title'], 'year': card.get('year') or data.get('year'), 'content_type': 'series',
+            'metadata': {'description': str(card.get('overview') or '')[:2500],
+                         'poster_url': str(card.get('poster_url') or '')[:1000]},
+        }
+    return {key: data.get(key) for key in ('title', 'year', 'content_type')}
+
+
 async def create_batch(request):
     from webpanel.tma_api import _json
 
     if not instant_settings.effective()[0]:
         raise ValueError('Массовая загрузка выключена в настройках быстрой выдачи.')
     data = await _json(request)
-    title, year, kind = data.get('title'), data.get('year'), data.get('content_type')
+    project = await _batch_project(data)
+    if not role(request['admin_id']):
+        raise web.HTTPForbidden(reason='Недостаточно прав для этого действия.')
+    if not instant_settings.effective()[0]:
+        raise ValueError('Массовая загрузка выключена в настройках быстрой выдачи.')
+    title, year, kind = (project[key] for key in ('title', 'year', 'content_type'))
     if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 180
             or not isinstance(year, str) or not re.fullmatch(r'(?:19|20)[0-9]{2}', year)
             or kind not in ('movie', 'series')):
         raise ValueError('Укажите название, тип проекта и четырёхзначный год.')
+    project.update(title=title.strip(), query=title.strip(), select_variants=True)
     with database.transaction():
-        batch = provider_batches.create(request['admin_id'], {
-            'title': title.strip(), 'year': year, 'query': title.strip(), 'content_type': kind,
-            'select_variants': True,
-        })
+        if 'catalog_number' in project:
+            provider_catalog.title_number(project)
+        batch = provider_batches.create(request['admin_id'], project)
         batch = provider_batches.control(batch['id'], request['admin_id'], 'start')
     return web.json_response(_public_batch(batch), status=201)
 

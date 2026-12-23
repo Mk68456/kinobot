@@ -122,12 +122,13 @@ class ProviderBatchTests(unittest.TestCase):
         batches.control(batch['id'], 99, 'start')
         claim = batches.claim('agent', 99)
         self.assertNotIn('select_variants', claim['payload'])
-        items = [variant(), variant(episode=2), variant(quality='720p'), variant(voice='Другой перевод')]
+        items = [variant(), variant(season=2, episode=2), variant(quality='720p'), variant(voice='Другой перевод')]
         discovered = batches.plan(batch['id'], 'agent', claim['lease'], items)
         self.assertEqual(discovered['status'], 'selecting')
         self.assertEqual(discovered['counts'], {})
         self.assertIsNone(instant_jobs.claim('worker', 99))
-        self.assertIn({'voice': 'LostFilm', 'quality': '480p', 'count': 2}, batches.variant_choices(discovered))
+        self.assertIn({'voice': 'LostFilm', 'quality': '480p', 'count': 2, 'episodes': ['1:1', '2:2']},
+                      batches.variant_choices(discovered))
         with self.assertRaises(ValueError):
             batches.confirm_selection(batch['id'], 99, [{'voice': 'Другой перевод', 'quality': '720p'}])
         with self.assertRaises(ValueError):
@@ -138,8 +139,36 @@ class ProviderBatchTests(unittest.TestCase):
         self.assertEqual(again['counts'], {'queued': 2})
         import json
         jobs = [json.loads(row[0]) for row in database.execute('SELECT payload FROM InstantJobs')]
-        self.assertEqual({(item['voice'], item['quality'], item['episode']) for item in jobs},
-                         {('LostFilm', '480p', 1), ('LostFilm', '480p', 2)})
+        self.assertEqual({(item['voice'], item['quality'], item['season'], item['episode']) for item in jobs},
+                         {('LostFilm', '480p', 1, 1), ('LostFilm', '480p', 2, 2)})
+
+    def test_batch_fills_selected_legacy_card_without_changing_worker_format(self):
+        from database.categories import add_movie_category
+        from database.episode_variants import add_series_file
+        from database.movies import add_new_movie
+
+        number = add_new_movie('Ричер', content_type='series')
+        category = add_movie_category(number, 'Сезон 1', 1)
+        add_series_file(category, {'name': 'Серия 1', 'quality': '480p', 'voice': 'LostFilm'},
+                        {'file_id': 'already-in-catalog', 'file_type': 'video'})
+        batch = batches.create(99, payload(select_variants=True, catalog_number=number))
+        batches.control(batch['id'], 99, 'start')
+        claimed = batches.claim('agent', 99)
+        self.assertEqual(claimed['payload'], payload())
+        batches.plan(batch['id'], 'agent', claimed['lease'], [variant(), variant(season=2)])
+        result = batches.confirm_selection(batch['id'], 99, [{'voice': 'LostFilm', 'quality': '480p'}])
+        self.assertEqual((result['counts'], result['skipped']), ({'queued': 1}, 1))
+        job = instant_jobs.claim('agent', 99)
+        self.assertEqual(job['payload'], variant(season=2))
+        internal = instant_jobs.get(job['id'])['payload']
+        self.assertEqual(internal['catalog_number'], number)
+        self.assertIsNone(database.execute('SELECT movie_number FROM ProviderTitles').fetchone())
+        draft = self.ready(internal)
+        self.assertEqual(catalog.publish(draft['id'], 99), number)
+        self.assertEqual(database.execute('SELECT COUNT(*) FROM Movies').fetchone()[0], 1)
+        self.assertEqual(database.execute(
+            'SELECT season_number FROM MovieCategories WHERE movie_number=? ORDER BY season_number', (number,),
+        ).fetchall(), [(1,), (2,)])
 
     def test_other_admin_cannot_claim_batch_or_its_files(self):
         batch = batches.create(99, payload())

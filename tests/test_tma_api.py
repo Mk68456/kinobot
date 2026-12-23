@@ -500,6 +500,42 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(code, 200)
             self.assertEqual((await self.get(path, self.headers(333)))[0], 403)
 
+    async def test_catalogue_bulk_series_requires_admin_and_uses_selected_card(self):
+        from database import instant_settings, provider_batches
+
+        number = add_new_movie('Ричер (2022)', content_type='series')
+        wrong_kind = add_new_movie('Фильм (2022)')
+        path = '/tma/api/admin/batches'
+        with patch('database.administrators.owners', return_value={123}):
+            instant_settings.set_mode('pilot', 123)
+            self.assertEqual((await self.post(path, {'catalog_number': number}))[0], 401)
+            self.assertEqual((await self.post(path, {'catalog_number': number}, self.headers(456)))[0], 403)
+            self.assertEqual((await self.post(path, {'catalog_number': wrong_kind}, self.headers()))[0], 404)
+            self.assertEqual((await self.post(path, {'catalog_number': number, 'year': '2001'}, self.headers()))[0], 400)
+            code, batch = await self.post(path, {
+                'catalog_number': number, 'content_type': 'movie', 'title': 'Другое название', 'season': 1, 'episode': 2,
+            }, self.headers())
+            self.assertEqual((code, batch['status'], batch['title'], batch['year'], batch['content_type']),
+                             (201, 'queued', 'Ричер', '2022', 'series'))
+            claimed = provider_batches.claim('worker', 123)
+            self.assertEqual(claimed['payload'],
+                             {'title': 'Ричер', 'year': '2022', 'content_type': 'series', 'query': 'Ричер'})
+
+    async def test_external_bulk_series_is_resolved_on_server(self):
+        from database import instant_settings, provider_batches
+
+        path = '/tma/api/admin/batches'
+        lookup = AsyncMock(return_value={'title': 'Сериал из TMDB', 'year': '2024', 'overview': 'Описание'})
+        with patch('database.administrators.owners', return_value={123}), patch('services.tmdb.details', lookup):
+            instant_settings.set_mode('pilot', 123)
+            self.assertEqual((await self.post(path, {'tmdb_id': 9}, self.headers(456)))[0], 403)
+            lookup.assert_not_awaited()
+            code, batch = await self.post(path, {'tmdb_id': 9, 'title': 'Чужое название', 'year': '2000'},
+                                          self.headers())
+            self.assertEqual((code, batch['title'], batch['year']), (201, 'Сериал из TMDB', '2024'))
+            lookup.assert_awaited_once_with(9, 'series')
+            self.assertEqual(provider_batches.get(batch['id'], 123)['payload']['metadata']['description'], 'Описание')
+
 
 class WelcomeTmaButtonTests(unittest.TestCase):
     def test_button_appears_when_enabled(self):

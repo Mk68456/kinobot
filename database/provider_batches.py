@@ -117,7 +117,7 @@ def claim(owner, admin_id=None):
         database.execute("UPDATE ProviderBatches SET status='discovering',owner=?,lease_hash=?,lease_until=? WHERE id=?",
                          (owner, hashlib.sha256(token.encode()).hexdigest(), now + 3600, row[0]))
     result = get(row[0])
-    payload = {k: v for k, v in result['payload'].items() if k != 'select_variants'}
+    payload = {k: v for k, v in result['payload'].items() if k not in ('select_variants', 'catalog_number')}
     return {'id': result['id'], 'payload': payload, 'lease': token}
 
 
@@ -172,12 +172,12 @@ def _validated_variants(project, payloads):
 
 
 def variant_choices(batch):
-    counts = {}
-    for _, _, voice, quality in batch['payload'].get('discovered_variants', []):
-        counts[voice, quality] = counts.get((voice, quality), 0) + 1
-    ordered = sorted(counts, key=lambda pair: (pair[0].casefold(), QUALITIES.index(pair[1])))
-    return [{'voice': voice, 'quality': quality, 'count': counts[voice, quality]}
-            for voice, quality in ordered]
+    grouped = {}
+    for season, episode, voice, quality in batch['payload'].get('discovered_variants', []):
+        grouped.setdefault((voice, quality), []).append(f'{season}:{episode}')
+    ordered = sorted(grouped, key=lambda pair: (pair[0].casefold(), QUALITIES.index(pair[1])))
+    return [{'voice': voice, 'quality': quality, 'count': len(grouped[voice, quality]),
+             'episodes': grouped[voice, quality]} for voice, quality in ordered]
 
 
 def confirm_selection(key, admin_id, choices):
@@ -202,8 +202,9 @@ def confirm_selection(key, admin_id, choices):
 def _enqueue(batch, variants):
     key, project = batch['id'], batch['payload']
     base = {k: project[k] for k in PROJECT_KEYS}
-    if 'metadata' in project:
-        base['metadata'] = project['metadata']
+    for field in ('metadata', 'catalog_number'):
+        if field in project:
+            base[field] = project[field]
     seen, skipped, queued = set(), 0, 0
     now = time.time()
     for values in variants:
