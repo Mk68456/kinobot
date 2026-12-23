@@ -256,6 +256,7 @@ export default function App() {
   const [selected, setSelected] = useState(null)
   const [error, setError] = useState('')
   const [actorSearch, setActorSearch] = useState(null)
+  const [bulkTarget, setBulkTarget] = useState(null)
   const loadHome = home === null || (tab === 'home' && selected === null)
 
   useEffect(() => {
@@ -274,6 +275,17 @@ export default function App() {
     setActorSearch((current) => ({ name, version: (current?.version || 0) + 1 }))
     setSelected(null)
     setTab('search')
+  }
+  const openBulk = (card) => {
+    const datedTitle = card.tmdb_id ? null : card.title.match(/^(.*?)\s*\(((?:19|20)[0-9]{2})\)\s*$/)
+    setBulkTarget({
+      title: datedTitle?.[1] || card.title,
+      year: datedTitle?.[2] || card.year || '',
+      source: card.tmdb_id ? { tmdb_id: card.tmdb_id } : { catalog_number: card.number },
+    })
+    setSelected(null)
+    setTab('admin')
+    window.scrollTo(0, 0)
   }
 
   useEffect(() => {
@@ -303,7 +315,7 @@ export default function App() {
       </header>
 
       {tab === 'home' && <Home data={home} onOpen={open} />}
-      {tab === 'admin' && <Admin />}
+      {tab === 'admin' && <Admin target={bulkTarget} onClearTarget={() => setBulkTarget(null)} />}
       {tab === 'catalog' && <Catalog sections={home ? home.sections : []} onOpen={open} />}
       {tab === 'search' &&
         <Search key={actorSearch?.version} initialActor={actorSearch?.name}
@@ -314,11 +326,12 @@ export default function App() {
       <AnimatePresence>
         {typeof selected === 'string' && (
           <ExternalProject key={selected} selection={selected} botUsername={home?.bot_username}
-            onClose={() => setSelected(null)} onActor={openActor} />
+            onClose={() => setSelected(null)} onActor={openActor} onBulk={home?.admin_role ? openBulk : undefined} />
         )}
         {typeof selected === 'number' && (
           <Movie key={selected} number={selected} botUsername={home?.bot_username}
-            onClose={() => setSelected(null)} onOpen={open} onActor={openActor} />
+            onClose={() => setSelected(null)} onOpen={open} onActor={openActor}
+            onBulk={home?.admin_role ? openBulk : undefined} />
         )}
       </AnimatePresence>
 

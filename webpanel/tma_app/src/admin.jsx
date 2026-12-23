@@ -19,16 +19,28 @@ const JOBS = {
   sending: 'Отправка', sent: 'Передано', uncertain: 'Проверить отправку', review: 'Нужна проверка',
   cancelled: 'Остановлено',
 }
+const UPDATING = ['queued', 'discovering', 'running']
+const EMPTY_PROJECT = { title: '', year: '', content_type: 'series' }
 
-function VariantPicker({ choices, busy, onConfirm }) {
+function episodeSet(choices) {
+  return new Set(choices.flatMap(item => item.episodes || []))
+}
+
+function VariantPicker({ choices, series, busy, onConfirm }) {
   const [picked, setPicked] = useState([])
   const voices = [...new Set(choices.map(item => item.voice))]
   const keyOf = ({ voice, quality }) => JSON.stringify([voice, quality])
   const selected = choices.filter(item => picked.includes(keyOf(item)))
   const total = selected.reduce((sum, item) => sum + item.count, 0)
+  const episodes = series ? episodeSet(choices) : new Set()
+  const selectedEpisodes = series ? episodeSet(selected).size : 0
+  const seasonCount = new Set([...episodes].map(episode => episode.split(':')[0])).size
   return (
     <fieldset disabled={busy} className="space-y-3">
       <legend className="mb-2 font-semibold">Озвучки и качества</legend>
+      {series && episodes.size > 0 && (
+        <p className="text-sm text-white/70">Найдено у источника · сезонов {seasonCount} · серий {episodes.size}</p>
+      )}
       {voices.map(voice => (
         <fieldset key={voice} className="rounded-lg border border-edge p-2">
           <legend className="px-1 text-sm">{voice}</legend>
@@ -48,6 +60,11 @@ function VariantPicker({ choices, busy, onConfirm }) {
           </div>
         </fieldset>
       ))}
+      {series && selectedEpisodes > 0 && (
+        <p role="status" className={'text-sm ' + (selectedEpisodes < episodes.size ? 'text-warn' : 'text-white/75')}>
+          Выбранные варианты покрывают {selectedEpisodes} из {episodes.size} серий.
+        </p>
+      )}
       <button className={PRIMARY} disabled={!total}
         onClick={() => onConfirm(selected.map(({ voice, quality }) => ({ voice, quality })))}>
         Поставить в очередь{total ? ' · ' + total : ''}
@@ -112,14 +129,16 @@ function CreatorSettings({ data, busy, onSave, onChangeAdmin }) {
   )
 }
 
-export default function Admin() {
+export default function Admin({ target, onClearTarget }) {
   const [data, setData] = useState(null)
-  const [project, setProject] = useState({ title: '', year: '', content_type: 'series' })
+  const [project, setProject] = useState(() => target ? { ...EMPTY_PROJECT, title: target.title, year: target.year } : EMPTY_PROJECT)
   const [active, setActive] = useState(null)
   const [settings, setSettings] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const activeId = active?.id
+  const activeStatus = active?.status
 
   const load = async () => {
     const result = await api.admin()
@@ -134,6 +153,30 @@ export default function Admin() {
     return () => { current = false }
   }, [])
 
+  useEffect(() => {
+    if (!activeId || busy || !UPDATING.includes(activeStatus)) return
+    let current = true
+    let timer
+    const poll = async () => {
+      try {
+        const batch = await api.adminBatch(activeId)
+        if (current) {
+          setActive(batch)
+          setData(previous => previous && {
+            ...previous,
+            batches: previous.batches.map(item => item.id === batch.id ? batch : item),
+          })
+        }
+      } catch {
+        // Keep the last confirmed state while the connection recovers.
+      } finally {
+        if (current) timer = setTimeout(poll, 5000)
+      }
+    }
+    timer = setTimeout(poll, 5000)
+    return () => { current = false; clearTimeout(timer) }
+  }, [activeId, activeStatus, busy])
+
   const operate = async (action) => {
     setBusy(true)
     setError('')
@@ -146,6 +189,10 @@ export default function Admin() {
     await load()
   })
   const edit = (key, value) => setProject(current => ({ ...current, [key]: value }))
+  const clearProject = () => {
+    setProject(current => ({ ...EMPTY_PROJECT, content_type: current.content_type }))
+    if (target) onClearTarget()
+  }
 
   return (
     <div className="space-y-4 px-4">
@@ -164,27 +211,34 @@ export default function Admin() {
         <>
           <form className="space-y-3 rounded-xl border border-edge bg-panel p-3"
             onSubmit={(e) => { e.preventDefault(); operate(async () => {
-              const batch = await api.adminCreate(project)
+              const batch = await api.adminCreate(target ? { ...target.source, year: project.year } : project)
               setActive(batch)
-              setProject(current => ({ ...current, title: '', year: '' }))
+              clearProject()
               await load()
             }) }}>
+            {target && <h3 className="font-semibold">Все сезоны и серии</h3>}
             <label className="block text-sm">Название проекта
-              <input className={FIELD} required maxLength={180} value={project.title}
+              <input className={FIELD} required readOnly={Boolean(target)} maxLength={180} value={project.title}
                 onChange={(e) => edit('title', e.target.value)} />
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="text-sm">Тип
-                <select className={FIELD} value={project.content_type} onChange={(e) => edit('content_type', e.target.value)}>
+                <select className={FIELD} disabled={Boolean(target)} value={project.content_type}
+                  onChange={(e) => edit('content_type', e.target.value)}>
                   <option value="series">Сериал</option><option value="movie">Фильм</option>
                 </select>
               </label>
               <label className="text-sm">Год
                 <input className={FIELD} inputMode="numeric" pattern="(19|20)[0-9]{2}" maxLength={4}
-                  required value={project.year} onChange={(e) => edit('year', e.target.value)} />
+                  required readOnly={Boolean(target?.year)} value={project.year} onChange={(e) => edit('year', e.target.value)} />
               </label>
             </div>
-            <button className={PRIMARY} disabled={busy || !data.enabled}>Найти варианты</button>
+            <div className="flex flex-wrap gap-2">
+              <button className={PRIMARY} disabled={busy || !data.enabled}>
+                {project.content_type === 'series' ? 'Найти варианты по всем сезонам' : 'Найти варианты'}
+              </button>
+              {target && <button type="button" className={BUTTON} disabled={busy} onClick={clearProject}>Другой проект</button>}
+            </div>
             {!data.enabled && <p className="text-sm text-warn">Быстрая выдача выключена.</p>}
           </form>
 
@@ -208,8 +262,11 @@ export default function Admin() {
                 <p className="text-sm" key={key}>{JOBS[key] || key} · {count}</p>
               ))}
               {active.skipped > 0 && <p className="text-sm">Уже были в каталоге или очереди · {active.skipped}</p>}
+              {active.publication.published > 0 && <p className="text-sm">Опубликовано · {active.publication.published}</p>}
+              {active.publication.draft > 0 && <p className="text-sm">Черновики · {active.publication.draft}</p>}
               {active.status === 'selecting' && (
-                <VariantPicker key={active.id} choices={active.choices || []} busy={busy || !data.enabled}
+                <VariantPicker key={active.id} choices={active.choices || []} series={active.content_type === 'series'}
+                  busy={busy || !data.enabled}
                   onConfirm={choices => action(active, 'select', choices)} />
               )}
               <div className="flex flex-wrap gap-2">

@@ -102,7 +102,8 @@ def claim(owner, admin_id=None):
         database.execute("UPDATE InstantJobs SET status='working',owner=?,lease_hash=?,lease_until=?,updated_at=? WHERE id=?",
                          (owner, hashlib.sha256(token.encode()).hexdigest(), now + 900, now, row[0]))
     result = get(row[0])
-    return {'id': result['id'], 'payload': result['payload'], 'lease': token}
+    payload = {key: value for key, value in result['payload'].items() if key != 'catalog_number'}
+    return {'id': result['id'], 'payload': payload, 'lease': token}
 
 
 def leased(job_id, owner, token):

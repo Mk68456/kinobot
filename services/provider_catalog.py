@@ -6,6 +6,13 @@ import re
 from database.connection import database
 from webpanel import provider_import, repository
 
+_TITLE_YEAR = re.compile(r'\s*\(((?:19|20)[0-9]{2})\)\s*$')
+
+
+def split_title(title):
+    match = _TITLE_YEAR.search(title)
+    return (title[:match.start()].strip(), match[1]) if match else (title.strip(), None)
+
 
 def identity(payload, variant=False):
     fields = ('content_type', 'title', 'year') + (('season', 'episode', 'voice', 'quality') if variant else ())
@@ -27,6 +34,12 @@ def set_policy(automatic, age=''):
 
 def title_number(payload):
     row = database.execute('SELECT movie_number FROM ProviderTitles WHERE identity=?', (identity(payload),)).fetchone()
+    number = payload.get('catalog_number')
+    if number is not None:
+        if row and row[0] != number:
+            raise ValueError('Этот сериал уже привязан к другой карточке каталога.')
+        _check_link(number, payload)
+        return number
     if row:
         return row[0]
     title, year = payload['title'], str(payload.get('year') or '')
@@ -43,15 +56,20 @@ def title_number(payload):
     return rows[0] if rows else None
 
 
-def link(number, payload):
+def _check_link(number, payload):
     row = database.execute('SELECT movie_title,content_type FROM Movies WHERE movie_number=?', (number,)).fetchone()
-    if not row or row[1] != payload['content_type'] or provider_import.title_key(
-            re.sub(r'\s*\((?:19|20)\d{2}\)$', '', row[0])) != provider_import.title_key(payload['title']):
+    if not row or row[1] != payload['content_type'] or not row[0]:
         raise ValueError('Название или тип существующей карточки не совпадают.')
-    year = re.search(r'\(((?:19|20)\d{2})\)$', row[0])
-    if year and year[1] != str(payload['year']):
+    title, year = split_title(row[0])
+    if provider_import.title_key(title) != provider_import.title_key(payload['title']):
+        raise ValueError('Название или тип существующей карточки не совпадают.')
+    if year and year != str(payload['year']):
         raise ValueError('Год существующей карточки не совпадает.')
+
+
+def link(number, payload):
     with database.transaction():
+        _check_link(number, payload)
         database.execute('INSERT OR REPLACE INTO ProviderTitles VALUES (?,?)', (identity(payload), number))
 
 
