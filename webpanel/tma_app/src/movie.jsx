@@ -24,6 +24,59 @@ function Episode({ episode, onToggle, disabled }) {
   )
 }
 
+function Cast({ cast, onActor }) {
+  if (!cast?.length) return null
+  return (
+    <section className="mx-4 mt-5 max-w-xl">
+      <h2 className="mb-2 text-base font-bold">В ролях</h2>
+      <ul className="flex flex-wrap gap-2">
+        {cast.map(({ name, role }) => (
+          <li key={name}>
+            <button type="button" onClick={() => onActor(name)}
+              className="rounded-xl border border-edge bg-panel px-3 py-2 text-left text-sm hover:border-neon">
+              <span className="font-medium">{name}</span>
+              {role && <span className="block text-xs text-white/55">{role}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function formatScore(value) {
+  return value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
+}
+
+function Rating({ rating, onSet, busy }) {
+  if (!rating) return null
+  return (
+    <section className="mx-4 mt-5 max-w-lg rounded-xl border border-edge bg-panel p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-bold">Ваша оценка</h2>
+        {rating.mine !== null && (
+          <button type="button" disabled={busy} onClick={() => onSet(null)}
+            className="text-xs text-white/65 underline disabled:opacity-40">Снять оценку</button>
+        )}
+      </div>
+      <div role="group" aria-label="Оценка от 1 до 10" className="mt-2 grid grid-cols-5 gap-1.5 sm:grid-cols-10">
+        {Array.from({ length: 10 }, (_, index) => index + 1).map((score) => (
+          <button key={score} type="button" disabled={busy} aria-pressed={rating.mine === score}
+            aria-label={score + ' из 10'} onClick={() => onSet(score)}
+            className={'min-h-10 rounded-lg border px-1 text-center text-sm font-semibold disabled:opacity-55 ' +
+              (rating.mine === score ? 'border-neon bg-neon/35' : 'border-edge bg-ink text-white/75')}>
+            {score}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-xs text-white/60" aria-live="polite">
+        {rating.count ? 'Средняя оценка зрителей ' + formatScore(rating.average) + ' из 10 · Голосов ' + rating.count :
+          'Оценок зрителей пока нет'}
+      </p>
+    </section>
+  )
+}
+
 function ProjectActions({ card, botUsername, source, number }) {
   const [season, setSeason] = useState('')
   const [episode, setEpisode] = useState('')
@@ -64,7 +117,7 @@ function ProjectActions({ card, botUsername, source, number }) {
   )
 }
 
-export function ExternalProject({ selection, botUsername, onClose }) {
+export function ExternalProject({ selection, botUsername, onClose, onActor }) {
   const [card, setCard] = useState(null)
   const [error, setError] = useState('')
   const [, kind, id] = selection.split(':')
@@ -94,19 +147,23 @@ export function ExternalProject({ selection, botUsername, onClose }) {
               <p className="text-sm text-white/60">
                 {kind === 'series' ? 'Сериал' : 'Фильм'}{card.year ? ' · ' + card.year : ''} · Вне каталога
               </p>
+              {card.tmdb_rating != null &&
+                <p className="mt-1 text-sm text-glow">TMDB {formatScore(card.tmdb_rating)} из 10</p>}
               {card.description && <p className="mt-2 text-sm text-white/75">{card.description}</p>}
             </div>
           </div>
           <ProjectActions card={card} botUsername={botUsername} source={kind === 'series' ? 's' : 'm'} number={id} />
+          <Cast cast={card.cast} onActor={onActor} />
         </>
       )}
     </motion.div>
   )
 }
 
-export default function Movie({ number, botUsername, onClose, onOpen }) {
+export default function Movie({ number, botUsername, onClose, onOpen, onActor }) {
   const [card, setCard] = useState(null)
   const [error, setError] = useState('')
+  const [cast, setCast] = useState([])
 
   const load = () => {
     setError('')
@@ -114,6 +171,18 @@ export default function Movie({ number, botUsername, onClose, onOpen }) {
   }
 
   useEffect(load, [number])
+
+  const canView = card?.age_allowed
+  useEffect(() => {
+    if (!canView) return
+    let current = true
+    api.movieCast(number).then((value) => {
+      if (current) setCast(value.cast)
+    }).catch(() => {
+      if (current) setCast([])
+    })
+    return () => { current = false }
+  }, [number, canView])
 
   const [busy, setBusy] = useState(false)
 
@@ -139,6 +208,11 @@ export default function Movie({ number, botUsername, onClose, onOpen }) {
     setCard((current) => ({ ...current, feedback: value.feedback }))
   })
 
+  const rate = (score) => save(async () => {
+    const value = await api.rate(number, score)
+    setCard((current) => ({ ...current, rating: value.rating }))
+  })
+
   const markWatched = (kind, id, enabled) => save(async () => {
     await api.watched(kind, id, enabled)
     setCard(await api.movie(number))
@@ -154,7 +228,7 @@ export default function Movie({ number, botUsername, onClose, onOpen }) {
   return (
     <motion.div
       initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-      className="fixed inset-0 z-40 overflow-y-auto bg-ink"
+      className="fixed inset-0 z-40 overflow-y-auto bg-ink pb-8"
     >
       {error && <div className="p-4"><ErrorBox text={error} onRetry={load} /></div>}
       {!error && !card && <Spinner />}
@@ -203,6 +277,9 @@ export default function Movie({ number, botUsername, onClose, onOpen }) {
           )}
 
           {card.age_allowed && <ProjectActions card={card} botUsername={botUsername} source="c" number={number} />}
+
+          {card.age_allowed && <Rating rating={card.rating} onSet={rate} busy={busy} />}
+          {card.age_allowed && <Cast cast={cast} onActor={onActor} />}
 
           {!card.age_allowed && (
             <p className="mx-4 mt-3 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm">

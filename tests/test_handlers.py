@@ -753,6 +753,32 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
             self.mocks["send_message"].assert_awaited_once()
             self.assertIn("Админ-панель", str(self.mocks["send_message"].call_args))
 
+    async def test_instant_delivery_offers_next_search_and_returns_to_start_without_deleting_video(self):
+        from data import settings
+        from database import instant_jobs
+        from services import instant
+
+        payload = {'title': 'Тестовый фильм', 'content_type': 'movie', 'season': 0, 'episode': 0,
+                   'voice': 'Дублированный', 'quality': '720p'}
+        with patch.object(instant_jobs, 'online', return_value=True):
+            job = instant_jobs.create(123, payload, None)
+        instant_jobs.update(job['id'], status='ready', file_id='delivered-video')
+        self.mocks['send_video'].return_value = SimpleNamespace(message_id=15)
+        with (patch.object(instant, 'enabled', return_value=True),
+              patch.object(settings, 'WEB_ENABLED', True), patch.object(settings, 'TMA_ENABLED', True),
+              patch.object(settings, 'WEB_PUBLIC_URL', 'https://kino.example.com')):
+            await instant.notify(loader.bot, job['id'])
+            self.mocks['send_video'].assert_awaited_once()
+            markup = self.mocks['send_video'].await_args.kwargs['reply_markup']
+            opening, home = [button for row in markup.inline_keyboard for button in row]
+            self.assertEqual(opening.web_app.url, 'https://kino.example.com/tma/?tab=search')
+            self.assertEqual(instant_jobs.get(job['id'])['sent_message_id'], 15)
+            await self.dp.storage.set_state(chat=123, user=123, state='Request:confirm')
+            await self.send(123, callback=home.callback_data, video='delivered-video')
+            self.assertIsNone(await self.dp.storage.get_state(chat=123, user=123))
+            self.assertIn('catalog:all', str(self.mocks['send_message'].call_args.kwargs['reply_markup']))
+            self.mocks['delete_message'].assert_not_awaited()
+
     @classmethod
     def setUpClass(cls):
         # Related fixtures may register the handlers first during test discovery.
@@ -806,7 +832,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         database.close()
 
-    async def send(self, user_id, text=None, callback=None, document=None, photo=None):
+    async def send(self, user_id, text=None, callback=None, document=None, photo=None, video=None):
         # StateFilter caches the raw state within one Telegram update context.
         StateFilter.ctx_state.set(await self.dp.storage.get_state(chat=user_id, user=user_id))
         message = {
@@ -822,6 +848,10 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         if photo:
             message.pop("text", None)
             message["photo"] = [{"file_id": photo, "file_unique_id": "photo", "width": 1280, "height": 720}]
+        if video:
+            message.pop("text", None)
+            message["video"] = {"file_id": video, "file_unique_id": "video", "width": 1280, "height": 720,
+                                "duration": 12}
         payload = {"update_id": 1}
         if callback is not None:
             payload["callback_query"] = {

@@ -26,7 +26,7 @@ def keyboard(batch):
 
 async def show(message, batch):
     labels = {'prepared': 'Готово к запуску', 'queued': 'Ждёт обработчика', 'discovering': 'Обход меню источника',
-              'running': 'Передача файлов', 'paused': 'Приостановлено', 'cancelled': 'Остановлено',
+              'selecting': 'Выберите варианты в админ-панели Mini App', 'running': 'Передача файлов', 'paused': 'Приостановлено', 'cancelled': 'Остановлено',
               'complete': 'Завершено', 'review': 'Нужна проверка'}
     counts = batch['counts']
     await message.answer(f"{batch['payload']['title']} ({batch['payload']['year']})\n"

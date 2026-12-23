@@ -1,0 +1,244 @@
+import { useEffect, useState } from 'react'
+import { api } from './api'
+import { ErrorBox, Spinner } from './ui'
+
+const FIELD = 'w-full rounded-lg border border-edge bg-ink px-3 py-2'
+const BUTTON = 'rounded-lg border border-edge bg-panel px-3 py-2 text-sm disabled:opacity-40'
+const PRIMARY = 'rounded-lg bg-neon px-3 py-2 text-sm font-bold text-ink disabled:opacity-40'
+const STATES = {
+  prepared: 'Готова к поиску', queued: 'Ожидает обработчика', discovering: 'Поиск вариантов',
+  selecting: 'Ожидает выбора', running: 'Передача файлов', paused: 'Приостановлена',
+  cancelled: 'Остановлена', complete: 'Завершена', review: 'Нужна проверка',
+}
+const ACTIONS = {
+  prepared: [['start', 'Начать поиск']], queued: [['pause', 'Пауза']], discovering: [['pause', 'Пауза']],
+  running: [['pause', 'Пауза']], paused: [['resume', 'Продолжить']],
+}
+const JOBS = {
+  queued: 'В очереди', working: 'Обработка', bulk_paused: 'Пауза', ready: 'Файл готов',
+  sending: 'Отправка', sent: 'Передано', uncertain: 'Проверить отправку', review: 'Нужна проверка',
+  cancelled: 'Остановлено',
+}
+
+function VariantPicker({ choices, busy, onConfirm }) {
+  const [picked, setPicked] = useState([])
+  const voices = [...new Set(choices.map(item => item.voice))]
+  const keyOf = ({ voice, quality }) => JSON.stringify([voice, quality])
+  const selected = choices.filter(item => picked.includes(keyOf(item)))
+  const total = selected.reduce((sum, item) => sum + item.count, 0)
+  return (
+    <fieldset disabled={busy} className="space-y-3">
+      <legend className="mb-2 font-semibold">Озвучки и качества</legend>
+      {voices.map(voice => (
+        <fieldset key={voice} className="rounded-lg border border-edge p-2">
+          <legend className="px-1 text-sm">{voice}</legend>
+          <div className="flex flex-wrap gap-2">
+            {choices.filter(item => item.voice === voice).map(item => {
+              const key = keyOf(item)
+              return (
+                <label key={key} className="flex cursor-pointer items-center gap-2 rounded-lg bg-ink px-3 py-2 text-sm">
+                  <input type="checkbox" checked={picked.includes(key)} onChange={(e) => {
+                    const checked = e.target.checked
+                    setPicked(value => checked ? [...value, key] : value.filter(id => id !== key))
+                  }} />
+                  {item.quality} <span className="text-white/60">({item.count})</span>
+                </label>
+              )
+            })}
+          </div>
+        </fieldset>
+      ))}
+      <button className={PRIMARY} disabled={!total}
+        onClick={() => onConfirm(selected.map(({ voice, quality }) => ({ voice, quality })))}>
+        Поставить в очередь{total ? ' · ' + total : ''}
+      </button>
+    </fieldset>
+  )
+}
+
+function CreatorSettings({ data, busy, onSave, onChangeAdmin }) {
+  const [form, setForm] = useState(data)
+  const [code, setCode] = useState('')
+  const update = (key, value) => setForm(current => ({ ...current, [key]: value }))
+  return (
+    <section className="space-y-4 rounded-xl border border-edge bg-panel p-3">
+      <h2 className="font-bold">Настройки создателя</h2>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); onSave(form) }}>
+        <label className="block text-sm">Быстрая выдача
+          <select className={FIELD} value={form.instant_mode} onChange={(e) => update('instant_mode', e.target.value)}>
+            <option value="env">По конфигурации сервера</option>
+            <option value="pilot">Только для администраторов</option>
+            <option value="public">Для зрителей</option>
+            <option value="off">Выключена</option>
+          </select>
+        </label>
+        <label className="flex gap-2 text-sm">
+          <input type="checkbox" checked={form.automatic} onChange={(e) => update('automatic', e.target.checked)} />
+          Автопубликация файлов
+        </label>
+        {form.automatic && (
+          <label className="block text-sm">Возрастная маркировка новых карточек
+            <select className={FIELD} required value={form.publication_age}
+              onChange={(e) => update('publication_age', e.target.value)}>
+              {['', '0+', '6+', '12+', '16+', '18+'].map(age => (
+                <option key={age} value={age}>{age || 'Выберите маркировку'}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <button className={PRIMARY} disabled={busy}>Сохранить настройки</button>
+      </form>
+      <div className="space-y-2 border-t border-edge pt-3">
+        <h3 className="font-semibold">Администраторы</h3>
+        {data.administrators.map((member, index) => (
+          <div key={member.code || index} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>{[member.code, member.username && '@' + member.username].filter(Boolean).join(' · ') || 'Владелец из конфигурации'}
+              {member.role === 'creator' && ' · Создатель'}</span>
+            {!member.config_owner && member.code && (
+              <button className={BUTTON} disabled={busy} onClick={() => onChangeAdmin(member.code, false)}>Отозвать доступ</button>
+            )}
+          </div>
+        ))}
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => {
+          e.preventDefault()
+          onChangeAdmin(code.trim(), true)
+        }}>
+          <input aria-label="Код пользователя" className={FIELD} required maxLength={22}
+            placeholder="KT_00003" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+          <button className={BUTTON} disabled={busy}>Назначить администратором</button>
+        </form>
+      </div>
+    </section>
+  )
+}
+
+export default function Admin() {
+  const [data, setData] = useState(null)
+  const [project, setProject] = useState({ title: '', year: '', content_type: 'series' })
+  const [active, setActive] = useState(null)
+  const [settings, setSettings] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const load = async () => {
+    const result = await api.admin()
+    setData(result)
+    return result
+  }
+
+  useEffect(() => {
+    let current = true
+    api.admin().then(result => { if (current) setData(result) })
+      .catch(e => { if (current) setError(e.message) })
+    return () => { current = false }
+  }, [])
+
+  const operate = async (action) => {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try { await action() } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const action = (batch, value, choices) => operate(async () => {
+    const result = await api.adminAction(batch.id, { action: value, choices })
+    setActive(result)
+    await load()
+  })
+  const edit = (key, value) => setProject(current => ({ ...current, [key]: value }))
+
+  return (
+    <div className="space-y-4 px-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-bold">Массовая загрузка</h2>
+        <button className={BUTTON} disabled={busy} onClick={() => operate(async () => {
+          await load()
+          if (active) setActive(await api.adminBatch(active.id))
+        })}>Обновить</button>
+        {data?.role === 'creator' && <span className="text-sm text-white/65">Создатель · KT_00002</span>}
+      </div>
+      {error && <ErrorBox text={error} />}
+      {notice && <p role="status" className="text-sm text-glow">{notice}</p>}
+      {!data && !error && <Spinner />}
+      {data && (
+        <>
+          <form className="space-y-3 rounded-xl border border-edge bg-panel p-3"
+            onSubmit={(e) => { e.preventDefault(); operate(async () => {
+              const batch = await api.adminCreate(project)
+              setActive(batch)
+              setProject(current => ({ ...current, title: '', year: '' }))
+              await load()
+            }) }}>
+            <label className="block text-sm">Название проекта
+              <input className={FIELD} required maxLength={180} value={project.title}
+                onChange={(e) => edit('title', e.target.value)} />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-sm">Тип
+                <select className={FIELD} value={project.content_type} onChange={(e) => edit('content_type', e.target.value)}>
+                  <option value="series">Сериал</option><option value="movie">Фильм</option>
+                </select>
+              </label>
+              <label className="text-sm">Год
+                <input className={FIELD} inputMode="numeric" pattern="(19|20)[0-9]{2}" maxLength={4}
+                  required value={project.year} onChange={(e) => edit('year', e.target.value)} />
+              </label>
+            </div>
+            <button className={PRIMARY} disabled={busy || !data.enabled}>Найти варианты</button>
+            {!data.enabled && <p className="text-sm text-warn">Быстрая выдача выключена.</p>}
+          </form>
+
+          {data.batches.length > 0 && (
+            <section className="space-y-2">
+              <h3 className="font-semibold">Партии</h3>
+              {data.batches.map(batch => (
+                <button key={batch.id} className={BUTTON + ' w-full text-left'} disabled={busy}
+                  onClick={() => operate(async () => setActive(await api.adminBatch(batch.id)))}>
+                  {batch.title} ({batch.year}) · {STATES[batch.status] || batch.status}
+                </button>
+              ))}
+            </section>
+          )}
+          {active && (
+            <section className="space-y-3 rounded-xl border border-edge bg-panel p-3">
+              <h3 className="font-semibold">{active.title} ({active.year})</h3>
+              <p role="status" className="text-sm text-white/70">{STATES[active.status] || active.status}</p>
+              {active.error && <p className="text-sm text-warn">{active.error}</p>}
+              {Object.entries(active.counts).map(([key, count]) => (
+                <p className="text-sm" key={key}>{JOBS[key] || key} · {count}</p>
+              ))}
+              {active.skipped > 0 && <p className="text-sm">Уже были в каталоге или очереди · {active.skipped}</p>}
+              {active.status === 'selecting' && (
+                <VariantPicker key={active.id} choices={active.choices || []} busy={busy || !data.enabled}
+                  onConfirm={choices => action(active, 'select', choices)} />
+              )}
+              <div className="flex flex-wrap gap-2">
+                {[...(ACTIONS[active.status] || []),
+                  ...(active.status === 'review' && !Object.keys(active.counts).length ? [['retry', 'Повторить поиск']] : [])]
+                  .map(([value, name]) => <button key={value} className={BUTTON} disabled={busy}
+                    onClick={() => action(active, value)}>{name}</button>)}
+                {!['cancelled', 'complete'].includes(active.status) && (
+                  <button className={BUTTON} disabled={busy} onClick={() => action(active, 'cancel')}>Остановить</button>
+                )}
+              </div>
+            </section>
+          )}
+
+          {data.role === 'creator' && (settings ? (
+            <CreatorSettings data={settings} busy={busy} onSave={form => operate(async () => {
+              setSettings(await api.adminSaveSettings({
+                instant_mode: form.instant_mode, automatic: form.automatic, publication_age: form.publication_age,
+              }))
+              await load()
+              setNotice('Настройки сохранены.')
+            })} onChangeAdmin={(code, add) => operate(async () => {
+              setSettings(await api.adminChange(code, add))
+              setNotice(add ? 'Администратор назначен.' : 'Доступ отозван.')
+            })} />
+          ) : <button className={BUTTON} disabled={busy}
+            onClick={() => operate(async () => setSettings(await api.adminSettings()))}>Открыть настройки создателя</button>)}
+        </>
+      )}
+    </div>
+  )
+}

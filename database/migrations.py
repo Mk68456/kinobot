@@ -538,6 +538,17 @@ def _users_unique_key():
 MIGRATIONS += (_users_unique_key,)
 
 
+def _viewer_ratings():
+    database.execute("""CREATE TABLE IF NOT EXISTS MovieRatings (
+        movie_number INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        score INTEGER NOT NULL CHECK(typeof(score)='integer' AND score BETWEEN 1 AND 10),
+        PRIMARY KEY(movie_number,user_id))""")
+
+
+MIGRATIONS += (_viewer_ratings,)
+
+
 def migrate(backup_dir=None):
     version = database.execute("PRAGMA user_version").fetchone()[0]
     if version > len(MIGRATIONS):

@@ -4,9 +4,8 @@ from aiogram.dispatcher.handler import CancelHandler, current_handler
 
 
 def is_admin(user_id):
-    from data.config import ADMIN
-
-    return user_id in ADMIN
+    from database.administrators import owners, additional
+    return user_id in owners() or user_id in additional()
 
 
 class AccessMiddleware(BaseMiddleware):

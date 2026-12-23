@@ -364,7 +364,9 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
         existing = add_new_movie('Уже есть (2022)')
         self._rate(existing, '12+')
         found = {'tmdb_id': 9, 'title': 'Нет в боте', 'year': '2022',
-                 'poster_url': 'https://image.tmdb.org/t/p/w500/demo.jpg', 'overview': 'Описание'}
+                 'poster_url': 'https://image.tmdb.org/t/p/w500/demo.jpg', 'overview': 'Описание',
+                 'credits': {'cast': [{'name': 'Павел Ёлкин', 'character': 'Следователь'}]},
+                 'tmdb_rating': 8.2}
         headers = self.headers()
         path = '/tma/api/external?q=demo'
         with patch('services.tmdb.TMDB_API_KEY', 'test'), \
@@ -382,6 +384,121 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(code, 200)
             self.assertEqual(card['description'], 'Описание')
             self.assertTrue(card['instant_available'])
+            self.assertEqual(card['cast'][0]['name'], 'Павел Ёлкин')
+            self.assertEqual(card['tmdb_rating'], 8.2)
+
+    async def test_actor_search_combines_cached_cast_and_filmography_without_leaking_age_restricted_cards(self):
+        from database.age_access import confirm_adult
+
+        cached = add_new_movie('Сохранённая карточка')
+        linked = add_new_movie('Город (2022)')
+        adult = add_new_movie('Поздний сеанс (2018)')
+        for number, age in ((cached, '12+'), (linked, '16+'), (adult, '18+')):
+            self._rate(number, age)
+        database.execute('UPDATE Movies SET rating_source_id=91 WHERE movie_number=?', (cached,))
+        database.execute('INSERT INTO RatingCache VALUES (?,?,?)', ('id:91', json.dumps([{
+            'id': 91,
+            'persons': [
+                {'name': 'Павел Ёлкин', 'enName': 'Pavel Yolkin', 'enProfession': 'actor'},
+                {'name': 'Мария Иванова', 'enProfession': 'director'},
+            ],
+        }]), 'test'))
+        filmography = {'cast': [
+            {'id': 5, 'media_type': 'movie', 'title': 'Город', 'release_date': '2022-01-01'},
+            {'id': 6, 'media_type': 'movie', 'title': 'Поздний сеанс', 'release_date': '2018-01-01'},
+            {'id': 7, 'media_type': 'tv', 'name': 'Новый сериал', 'first_air_date': '2024-01-01'},
+        ], 'crew': [{'id': 8, 'media_type': 'movie', 'title': 'Только режиссёр'}]}
+        actor_search = '/tma/api/search?by=actor&q=' + quote('Елкин Пав')
+        with patch('services.tmdb.TMDB_API_KEY', 'test'), patch(
+            'services.project_cast._fetch', AsyncMock(side_effect=[
+                {'results': [{'id': 4321, 'name': 'Павел Ёлкин'}]}, filmography,
+            ]),
+        ) as fetch:
+            code, response = await self.get(actor_search, self.headers())
+            self.assertEqual(code, 200)
+            self.assertEqual([item['number'] for item in response['items']], [cached, linked])
+            self.assertEqual(response['external_items'], [])
+            self.assertEqual(fetch.await_args_list[1].args, ('person/4321/combined_credits',))
+            code, cast = await self.get(f'/tma/api/movie/{cached}/cast', self.headers())
+            self.assertEqual((code, [item['name'] for item in cast['cast']]), (200, ['Павел Ёлкин']))
+            self.assertEqual((await self.get(f'/tma/api/movie/{adult}/cast', self.headers()))[0], 403)
+            confirm_adult(123)
+            _, response = await self.get(actor_search, self.headers())
+            self.assertEqual([item['number'] for item in response['items']], [cached, linked, adult])
+            self.assertEqual([item['number'] for item in response['external_items']], ['external:series:7'])
+            self.assertEqual(fetch.await_count, 2)
+
+    async def test_catalogue_cast_disambiguates_series_by_year(self):
+        number = add_new_movie('Северный берег (2022)', content_type='series')
+        self._rate(number, '12+')
+        with patch('services.tmdb.TMDB_API_KEY', 'test'), patch('services.tmdb.search', AsyncMock(return_value=[
+            {'tmdb_id': 4, 'title': 'Северный берег', 'year': '2014'},
+            {'tmdb_id': 9, 'title': 'Северный берег', 'year': '2022'},
+        ])), patch('services.project_cast._fetch', AsyncMock(return_value={
+            'cast': [{'name': 'Анна Орлова', 'roles': [{'character': 'Адвокат'}]}],
+        })) as fetch:
+            code, response = await self.get(f'/tma/api/movie/{number}/cast', self.headers())
+            self.assertEqual(code, 200)
+            self.assertEqual(response['cast'][0]['role'], 'Адвокат')
+            fetch.assert_awaited_once_with('tv/9/aggregate_credits')
+
+    async def test_rating_replaces_the_viewers_score_and_preserves_other_votes(self):
+        number = self._ensure_movie()
+        self._rate(number, '12+')
+        path = '/tma/api/rating'
+        self.assertEqual((await self.post(path, {'number': number, 'score': 8}))[0], 401)
+        for score in (0, 11, True, 4.5):
+            self.assertEqual((await self.post(path, {'number': number, 'score': score}, self.headers()))[0], 400)
+        for user, score in ((123, 8), (456, 6), (123, 10)):
+            code, _ = await self.post(path, {'number': number, 'score': score}, self.headers(user))
+            self.assertEqual(code, 200)
+        _, card = await self.get(f'/tma/api/movie/{number}', self.headers(456))
+        self.assertEqual(card['rating'], {'mine': 6, 'average': 8, 'count': 2})
+        _, value = await self.post(path, {'number': number, 'score': None}, self.headers(123))
+        self.assertEqual(value['rating'], {'mine': None, 'average': 6, 'count': 1})
+        self._rate(number, '18+')
+        self.assertEqual((await self.post(path, {'number': number, 'score': 8}, self.headers()))[0], 403)
+        _, locked = await self.get(f'/tma/api/movie/{number}', self.headers(456))
+        self.assertIsNone(locked['rating'])
+
+
+    async def test_admin_requires_signed_identity_and_creator_requires_config_owner(self):
+        from database import administrators, people
+
+        people.add_user(222)
+        people.add_user(123)
+        people.add_user(333)
+        self.assertEqual(people.project_code(123), 'KT_00002')
+        self.assertEqual((await self.get('/tma/api/admin'))[0], 401)
+        with patch('database.administrators.owners', return_value={222}):
+            self.assertEqual((await self.get('/tma/api/admin', self.headers(123)))[0], 403)
+        with patch('database.administrators.owners', return_value={123, 222}):
+            administrators.change(123, 333, add=True)
+            _, ordinary = await self.get('/tma/api/home', self.headers(333))
+            self.assertEqual(ordinary['admin_role'], 'admin')
+            self.assertEqual((await self.get('/tma/api/admin/settings', self.headers(222)))[0], 403)
+            self.assertEqual((await self.get('/tma/api/admin/settings', self.headers(333)))[0], 403)
+            code, creator = await self.get('/tma/api/admin', self.headers(123))
+            self.assertEqual((code, creator['role']), (200, 'creator'))
+            code, _ = await self.post('/tma/api/admin/settings', {
+                'instant_mode': 'pilot', 'automatic': True, 'publication_age': '',
+            }, self.headers(123))
+            self.assertEqual(code, 400)
+            code, result = await self.post('/tma/api/admin/settings', {
+                'instant_mode': 'pilot', 'automatic': False, 'publication_age': '',
+            }, self.headers(123))
+            self.assertEqual((code, result['instant_mode']), (200, 'pilot'))
+            code, batch = await self.post('/tma/api/admin/batches', {
+                'title': 'Тестовый сериал', 'content_type': 'series', 'year': '2022',
+            }, self.headers(333))
+            self.assertEqual((code, batch['status']), (201, 'queued'))
+            path = '/tma/api/admin/batches/' + batch['id']
+            self.assertEqual((await self.get(path, self.headers(222)))[0], 404)
+            self.assertEqual((await self.get(path, self.headers(123)))[0], 200)
+            code, _ = await self.post('/tma/api/admin/administrators',
+                                      {'code': 'KT_00003', 'add': False}, self.headers(123))
+            self.assertEqual(code, 200)
+            self.assertEqual((await self.get(path, self.headers(333)))[0], 403)
 
 
 class WelcomeTmaButtonTests(unittest.TestCase):

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { api, backButton } from './api'
 import { ErrorBox, Grid, Rail, Spinner } from './ui'
 import Movie, { ExternalProject } from './movie'
+import Admin from './admin'
 import Profile from './profile'
 
 const TABS = [
@@ -100,9 +101,11 @@ function Catalog({ sections, onOpen }) {
   )
 }
 
-function Search({ onOpen, externalAvailable, maxAge }) {
-  const [query, setQuery] = useState('')
-  const [items, setItems] = useState(null)
+function Search({ onOpen, externalAvailable, maxAge, initialActor = '' }) {
+  const [mode, setMode] = useState(initialActor ? 'actor' : 'title')
+  const [query, setQuery] = useState(initialActor)
+  const [actorQuery, setActorQuery] = useState(initialActor)
+  const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -110,29 +113,30 @@ function Search({ onOpen, externalAvailable, maxAge }) {
   const [externalBusy, setExternalBusy] = useState(false)
   const [externalError, setExternalError] = useState('')
   const canSearchExternal = externalAvailable && maxAge === 18
+  const term = mode === 'actor' ? actorQuery : query.trim()
 
   useEffect(() => {
-    setItems(null)
+    setResult(null)
     setError('')
     setBusy(false)
-    if (query.trim().length < 2) return
+    if (term.length < 2) return
     let current = true
     const timer = setTimeout(async () => {
       setBusy(true)
       try {
-        const result = await api.search(query, 'all')
-        if (current) setItems(result.items)
+        const value = await api.search(term, 'all', mode)
+        if (current) setResult(value)
       } catch (e) {
         if (current) setError(e.message)
       } finally {
         if (current) setBusy(false)
       }
-    }, 350)
+    }, mode === 'actor' ? 0 : 350)
     return () => {
       current = false
       clearTimeout(timer)
     }
-  }, [query])
+  }, [mode, term])
 
   const findExternal = async () => {
     setExternalBusy(true)
@@ -147,24 +151,54 @@ function Search({ onOpen, externalAvailable, maxAge }) {
   }
 
 
+  const outside = mode === 'actor' ? result?.external_items : external?.items
+  const items = result?.items
+
   return (
     <div>
-      <input
-        value={query} maxLength={160}
-        disabled={externalBusy}
-        onChange={(e) => {
-          setQuery(e.target.value)
-          setExternal(null)
-          setExternalError('')
-        }}
-        placeholder="Название фильма или сериала"
-        className="w-full rounded-xl border border-edge bg-panel px-4 py-3 text-sm outline-none placeholder:text-white/35 focus:border-neon"
-      />
+      <div role="group" aria-label="Режим поиска" className="mb-3 flex gap-2 px-4">
+        {[['title', 'По названию'], ['actor', 'По актёрам']].map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={mode === value} disabled={externalBusy}
+            onClick={() => {
+              setMode(value)
+              setExternal(null)
+              setExternalError('')
+            }}
+            className={'rounded-full border px-3 py-1.5 text-sm ' +
+              (mode === value ? 'border-neon bg-neon/25' : 'border-edge bg-panel text-white/70')}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <form className="flex gap-2 px-4" onSubmit={(event) => {
+        event.preventDefault()
+        if (mode === 'actor') setActorQuery(query.trim())
+      }}>
+        <input
+          type="search" value={query} maxLength={160} disabled={externalBusy}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setActorQuery('')
+            setExternal(null)
+            setExternalError('')
+          }}
+          aria-label={mode === 'actor' ? 'Имя актёра' : 'Название фильма или сериала'}
+          placeholder={mode === 'actor' ? 'Имя актёра' : 'Название фильма или сериала'}
+          className="min-w-0 flex-1 rounded-xl border border-edge bg-panel px-4 py-3 text-sm outline-none placeholder:text-white/35 focus:border-neon"
+        />
+        {mode === 'actor' && (
+          <button type="submit" disabled={query.trim().length < 2 || busy}
+            className="rounded-xl bg-neon px-4 text-sm font-bold text-ink disabled:opacity-40">
+            Найти
+          </button>
+        )}
+      </form>
       {busy && <Spinner />}
       {error && <ErrorBox text={error} />}
       {items && items.length > 0 && <div className="mt-4"><Grid items={items} onOpen={onOpen} /></div>}
-      {items && items.length === 0 && !busy && <p className="mt-6 text-center text-sm text-white/50">Ничего не найдено.</p>}
-      {canSearchExternal && query.trim().length >= 2 && (
+      {items && items.length === 0 && !busy && (mode === 'title' || !outside?.length) &&
+        <p className="mt-6 text-center text-sm text-white/50">Ничего не найдено.</p>}
+      {mode === 'title' && canSearchExternal && query.trim().length >= 2 && (
         <button onClick={findExternal} disabled={externalBusy}
           className="mx-4 mt-4 rounded-lg border border-edge bg-panel px-3 py-2 text-sm disabled:opacity-40">
           Поиск вне каталога
@@ -172,10 +206,10 @@ function Search({ onOpen, externalAvailable, maxAge }) {
       )}
       {externalBusy && <Spinner />}
       {externalError && <ErrorBox text={externalError} />}
-      {external && (
+      {outside && (mode === 'title' || outside.length > 0) && (
         <section className="mt-4">
           <h2 className="mb-3 px-4 font-semibold">Вне каталога</h2>
-          {external.items.length > 0 ? <Grid items={external.items} onOpen={onOpen} /> :
+          {outside.length > 0 ? <Grid items={outside} onOpen={onOpen} /> :
             <p className="px-4 text-sm text-white/55">Ничего не найдено.</p>}
         </section>
       )}
@@ -217,13 +251,15 @@ function Wishlist({ onOpen }) {
 }
 
 export default function App() {
-  const [tab, setTab] = useState('home')
+  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'search' ? 'search' : 'home')
   const [home, setHome] = useState(null)
   const [selected, setSelected] = useState(null)
   const [error, setError] = useState('')
+  const [actorSearch, setActorSearch] = useState(null)
+  const loadHome = home === null || (tab === 'home' && selected === null)
 
   useEffect(() => {
-    if (tab !== 'home' || selected !== null) return
+    if (!loadHome) return
     let current = true
     api.home().then((data) => {
       if (current) setHome(data)
@@ -231,9 +267,14 @@ export default function App() {
       if (current) setError(e.message)
     })
     return () => { current = false }
-  }, [tab, selected])
+  }, [loadHome])
 
   const open = useCallback((number) => setSelected(number), [])
+  const openActor = (name) => {
+    setActorSearch((current) => ({ name, version: (current?.version || 0) + 1 }))
+    setSelected(null)
+    setTab('search')
+  }
 
   useEffect(() => {
     if (selected === null && tab === "home") return
@@ -262,25 +303,28 @@ export default function App() {
       </header>
 
       {tab === 'home' && <Home data={home} onOpen={open} />}
+      {tab === 'admin' && <Admin />}
       {tab === 'catalog' && <Catalog sections={home ? home.sections : []} onOpen={open} />}
-      {tab === 'search' && <Search onOpen={open} externalAvailable={home?.external_search} maxAge={home?.prefs?.max_age} />}
+      {tab === 'search' &&
+        <Search key={actorSearch?.version} initialActor={actorSearch?.name}
+          onOpen={open} externalAvailable={home?.external_search} maxAge={home?.prefs?.max_age} />}
       {tab === 'wishlist' && <Wishlist key={selected === null ? "list" : "card"} onOpen={open} />}
       {tab === 'profile' && <Profile onOpen={open} onAgeChange={(prefs) => setHome((current) => ({ ...current, prefs }))} />}
 
       <AnimatePresence>
         {typeof selected === 'string' && (
           <ExternalProject key={selected} selection={selected} botUsername={home?.bot_username}
-            onClose={() => setSelected(null)} />
+            onClose={() => setSelected(null)} onActor={openActor} />
         )}
         {typeof selected === 'number' && (
           <Movie key={selected} number={selected} botUsername={home?.bot_username}
-            onClose={() => setSelected(null)} onOpen={open} />
+            onClose={() => setSelected(null)} onOpen={open} onActor={openActor} />
         )}
       </AnimatePresence>
 
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-edge bg-ink/90 backdrop-blur">
         <div className="mx-auto flex max-w-2xl">
-          {TABS.map((item) => (
+          {(home?.admin_role ? [...TABS, { key: 'admin', title: 'Управление', icon: '⚙️' }] : TABS).map((item) => (
             <button key={item.key} onClick={() => setTab(item.key)}
               className={'flex-1 px-1 py-3 text-[11px] ' + (tab === item.key ? 'text-white' : 'text-white/45')}>
               <span className="block text-lg leading-none">{item.icon}</span>
