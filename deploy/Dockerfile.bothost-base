@@ -8,8 +8,9 @@ WORKDIR /src
 RUN git init && git remote add origin https://github.com/tdlib/telegram-bot-api.git \
     && git fetch --depth 1 origin ${BOT_API_REVISION} && git checkout FETCH_HEAD \
     && git submodule update --init --recursive --depth 1
+ARG BOT_API_BUILD_JOBS=1
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
-    && cmake --build build --target install --parallel 1
+    && cmake --build build --target install --parallel "$BOT_API_BUILD_JOBS"
 
 FROM python:3.11-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
