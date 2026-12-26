@@ -365,7 +365,8 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
         self._rate(existing, '12+')
         found = {'tmdb_id': 9, 'title': 'Нет в боте', 'year': '2022',
                  'poster_url': 'https://image.tmdb.org/t/p/w500/demo.jpg', 'overview': 'Описание',
-                 'credits': {'cast': [{'name': 'Павел Ёлкин', 'character': 'Следователь'}]},
+                 'credits': {'cast': [{'name': 'Павел Ёлкин', 'character': 'Следователь',
+                                       'profile_path': '/actor-1.jpg'}]},
                  'tmdb_rating': 8.2}
         headers = self.headers()
         path = '/tma/api/external?q=demo'
@@ -385,6 +386,7 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(card['description'], 'Описание')
             self.assertTrue(card['instant_available'])
             self.assertEqual(card['cast'][0]['name'], 'Павел Ёлкин')
+            self.assertEqual(card['cast'][0]['photo_url'], 'https://image.tmdb.org/t/p/w185/actor-1.jpg')
             self.assertEqual(card['tmdb_rating'], 8.2)
 
     async def test_actor_search_combines_cached_cast_and_filmography_without_leaking_age_restricted_cards(self):
@@ -399,7 +401,8 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
         database.execute('INSERT INTO RatingCache VALUES (?,?,?)', ('id:91', json.dumps([{
             'id': 91,
             'persons': [
-                {'name': 'Павел Ёлкин', 'enName': 'Pavel Yolkin', 'enProfession': 'actor'},
+                {'name': 'Павел Ёлкин', 'enName': 'Pavel Yolkin', 'enProfession': 'actor',
+                 'photo': 'https://st.kp.yandex.net/images/actor_iphone/iphone360_91.jpg'},
                 {'name': 'Мария Иванова', 'enProfession': 'director'},
             ],
         }]), 'test'))
@@ -421,6 +424,7 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fetch.await_args_list[1].args, ('person/4321/combined_credits',))
             code, cast = await self.get(f'/tma/api/movie/{cached}/cast', self.headers())
             self.assertEqual((code, [item['name'] for item in cast['cast']]), (200, ['Павел Ёлкин']))
+            self.assertEqual(cast['cast'][0]['photo_url'], 'https://st.kp.yandex.net/images/actor_iphone/iphone360_91.jpg')
             self.assertEqual((await self.get(f'/tma/api/movie/{adult}/cast', self.headers()))[0], 403)
             confirm_adult(123)
             _, response = await self.get(actor_search, self.headers())
@@ -435,12 +439,62 @@ class TmaApiTests(unittest.IsolatedAsyncioTestCase):
             {'tmdb_id': 4, 'title': 'Северный берег', 'year': '2014'},
             {'tmdb_id': 9, 'title': 'Северный берег', 'year': '2022'},
         ])), patch('services.project_cast._fetch', AsyncMock(return_value={
-            'cast': [{'name': 'Анна Орлова', 'roles': [{'character': 'Адвокат'}]}],
+            'cast': [{'name': 'Анна Орлова', 'roles': [{'character': 'Адвокат'}], 'profile_path': '/ann.jpg'},
+                     {'name': 'Анна Петрова', 'profile_path': None},
+                     {'name': 'Пётр Орлов', 'profile_path': '//unknown.example/photo.jpg'}],
         })) as fetch:
             code, response = await self.get(f'/tma/api/movie/{number}/cast', self.headers())
             self.assertEqual(code, 200)
             self.assertEqual(response['cast'][0]['role'], 'Адвокат')
+            self.assertEqual([actor['photo_url'] for actor in response['cast']],
+                             ['https://image.tmdb.org/t/p/w185/ann.jpg', None, None])
             fetch.assert_awaited_once_with('tv/9/aggregate_credits')
+
+    async def test_cached_cast_adds_only_unambiguous_portraits_in_local_order(self):
+        number = add_new_movie('Тихая бухта (2024)')
+        self._rate(number, '12+')
+        people = [
+            {'name': 'Стас Котов', 'enName': 'Stan Kotov', 'description': 'Врач'},
+            {'name': 'Анна Ёлкина'},
+            {'name': 'Ли', 'enName': 'Lee'},
+            {'name': 'Кира', 'photo': 'https://unrelated.example/photo.jpg'},
+        ]
+        body = json.dumps([{'persons': [dict(person, enProfession='actor') for person in people]}])
+        database.execute('UPDATE Movies SET rating_source_id=92 WHERE movie_number=?', (number,))
+        database.execute('INSERT INTO RatingCache VALUES (?,?,?)', ('id:92', body, 'test'))
+        credits = {'cast': [
+            {'name': 'АННА ЕЛКИНА', 'profile_path': '/ann.jpg'},
+            {'name': 'Станислав Котов', 'original_name': 'Stan Kotov', 'profile_path': '/stan.jpg'},
+            {'name': 'Ли А', 'original_name': 'Lee', 'profile_path': '/one.jpg'},
+            {'name': 'Ли Б', 'original_name': 'Lee', 'profile_path': '/two.jpg'},
+        ]}
+        path = f'/tma/api/movie/{number}/cast'
+        with patch('services.tmdb.TMDB_API_KEY', 'test'), patch('services.tmdb.search', AsyncMock(return_value=[
+            {'tmdb_id': 314, 'title': 'Тихая бухта', 'year': '2024'},
+        ])) as lookup, patch('services.project_cast._fetch', AsyncMock(return_value=credits)) as fetch:
+            code, result = await self.get(path, self.headers())
+            self.assertEqual(code, 200)
+            self.assertEqual([p['name'] for p in result['cast']], [p['name'] for p in people])
+            self.assertEqual(result['cast'][0]['role'], 'Врач')
+            self.assertEqual([p['photo_url'] for p in result['cast']], [
+                'https://image.tmdb.org/t/p/w185/stan.jpg', 'https://image.tmdb.org/t/p/w185/ann.jpg', None, None,
+            ])
+            self.assertEqual(await self.get(path, self.headers()), (200, result))
+            lookup.assert_awaited_once()
+            fetch.assert_awaited_once_with('movie/314/credits')
+
+    async def test_local_cast_survives_missing_key_and_portrait_timeout(self):
+        from services import project_cast
+        body = json.dumps([{'persons': [{'name': 'Алексей', 'enProfession': 'actor'}]}])
+        with patch('services.project_cast.for_catalog', AsyncMock(side_effect=TimeoutError)) as remote:
+            with patch('services.tmdb.TMDB_API_KEY', ''):
+                cached = await project_cast.catalog_cast(body, 'Кино', 'movie')
+                self.assertEqual(cached[0]['name'], 'Алексей')
+                self.assertIsNone(cached[0]['photo_url'])
+                remote.assert_not_awaited()
+            with patch('services.tmdb.TMDB_API_KEY', 'test'):
+                self.assertEqual(await project_cast.catalog_cast(body, 'Кино', 'movie'), cached)
+                remote.assert_awaited_once()
 
     async def test_rating_replaces_the_viewers_score_and_preserves_other_votes(self):
         number = self._ensure_movie()

@@ -395,8 +395,8 @@ async def movie_cast(request):
     if not age_access.allowed(request["viewer_id"], info):
         raise web.HTTPForbidden(reason="Недоступно при текущих возрастных настройках.")
     _, title, kind, body, tmdb_id = database.execute(_CATALOG_CAST + " WHERE m.movie_number=?", (number,)).fetchone()
-    cast = project_cast.cached_cast(body) or await project_cast.for_catalog(title or "", kind, tmdb_id)
-    return web.json_response({"cast": cast[:project_cast.CAST_LIMIT]})
+    cast = await project_cast.catalog_cast(body, title or "", kind, tmdb_id)
+    return web.json_response({"cast": cast})
 
 
 async def set_rating(request):

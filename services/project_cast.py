@@ -16,6 +16,10 @@ _CACHE_SIZE = 256
 _CACHE_TTL = 3600
 _cache = OrderedDict()
 _YEAR_SUFFIX = re.compile(r"\s*\(((?:18|19|20)\d{2})\)\s*$")
+_PROFILE_PATH = re.compile(r"/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)", re.I)
+_CACHED_PHOTO = re.compile(
+    r"https://(?:st\.kp\.yandex\.net|avatars\.mds\.yandex\.net|image\.openmoviedb\.com|image\.tmdb\.org)/\S+"
+)
 
 
 def _words(text):
@@ -31,6 +35,16 @@ def title_key(title):
 
 def _text(value):
     return " ".join(value.split())[:120] if isinstance(value, str) else ""
+
+
+def _portrait(person, kinopoisk):
+    if kinopoisk:
+        photo = person.get("photo")
+        return photo if isinstance(photo, str) and _CACHED_PHOTO.fullmatch(photo) else None
+    path = person.get("profile_path")
+    if isinstance(path, str) and _PROFILE_PATH.fullmatch(path):
+        return f"https://image.tmdb.org/t/p/w185{path}"
+    return None
 
 
 def _cast(people, *, kinopoisk=False):
@@ -51,7 +65,8 @@ def _cast(people, *, kinopoisk=False):
             role = roles[0].get("character")
         result.setdefault(
             " ".join(_words(label)),
-            {"name": label, "role": _text(role), "aliases": [original] if original and original != label else []},
+            {"name": label, "role": _text(role), "photo_url": _portrait(person, kinopoisk),
+             "aliases": [original] if original and original != label else []},
         )
     return list(result.values())
 
@@ -130,6 +145,33 @@ async def for_catalog(title, kind, tmdb_id=None):
     if tmdb_id:
         return await _cached(("cast", kind, tmdb_id), _project_credits, kind, tmdb_id)
     return await _cached(("cast", kind, title), _resolve_credits, title, kind)
+
+
+def _actor_keys(actor):
+    return {tuple(_words(name)) for name in (actor["name"], *actor["aliases"])} - {()}
+
+
+async def catalog_cast(body, title, kind, tmdb_id=None):
+    """Keep local order and roles. Fill gaps from one project's credits, never by position."""
+    local = cached_cast(body)[:CAST_LIMIT]
+    if not local:
+        return (await for_catalog(title, kind, tmdb_id))[:CAST_LIMIT]
+    if not tmdb.TMDB_API_KEY or all(person["photo_url"] for person in local):
+        return local
+    try:
+        credits = await asyncio.wait_for(for_catalog(title, kind, tmdb_id), timeout=3)
+    except TimeoutError:
+        return local
+    index = defaultdict(set)
+    for i, person in enumerate(credits):
+        for key in _actor_keys(person):
+            index[key].add(i)
+    for person in local:
+        if not person["photo_url"]:
+            matches = {i for key in _actor_keys(person) for i in index.get(key, ())}
+            if len(matches) == 1:
+                person["photo_url"] = credits[matches.pop()]["photo_url"]
+    return local
 
 
 def _project(item):

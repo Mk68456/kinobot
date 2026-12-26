@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Children, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 
 export function Spinner() {
@@ -62,7 +62,8 @@ export function Poster({ item, onOpen, width = 'w-32' }) {
   )
 }
 
-function ProjectRail({ items, title, onOpen, action }) {
+export function ScrollRail({ title, action, children }) {
+  const count = Children.count(children)
   const track = useRef(null)
   const drag = useRef(null)
   const dragged = useRef(false)
@@ -77,7 +78,7 @@ function ProjectRail({ items, title, onOpen, action }) {
     resize.observe(track.current)
     sync()
     return () => resize.disconnect()
-  }, [items.length])
+  }, [count])
 
   const scroll = (direction) => {
     const node = track.current
@@ -102,7 +103,8 @@ function ProjectRail({ items, title, onOpen, action }) {
         </div>
       </div>
       <div ref={track} aria-label={title} tabIndex={0} role="group" onScroll={sync}
-        className="no-scrollbar flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 select-none"
+        className={'no-scrollbar flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 select-none ' +
+          (edges.left || edges.right ? 'cursor-grab active:cursor-grabbing' : '')}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return
           e.preventDefault()
@@ -132,7 +134,7 @@ function ProjectRail({ items, title, onOpen, action }) {
             dragged.current = false
           }
         }}>
-        {items.map((item) => <Poster key={item.number} item={item} onOpen={onOpen} />)}
+        {children}
       </div>
     </section>
   )
@@ -140,7 +142,11 @@ function ProjectRail({ items, title, onOpen, action }) {
 
 export function Rail({ title, items, onOpen, action }) {
   if (!items?.length) return null
-  return <ProjectRail title={title} items={items} onOpen={onOpen} action={action} />
+  return (
+    <ScrollRail title={title} action={action}>
+      {items.map((item) => <Poster key={item.number} item={item} onOpen={onOpen} />)}
+    </ScrollRail>
+  )
 }
 
 export function Grid({ items, onOpen }) {

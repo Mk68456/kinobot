@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { api, openExternal } from './api'
-import { Cover, ErrorBox, Grid, Spinner } from './ui'
+import { Cover, ErrorBox, Grid, ScrollRail, Spinner } from './ui'
 
 function Action({ active, onClick, children, tone = 'neon' }) {
   const on = tone === 'warn' ? 'bg-warn/25 border-warn/70 text-white' : 'bg-neon/25 border-neon/70 text-white'
@@ -24,23 +24,33 @@ function Episode({ episode, onToggle, disabled }) {
   )
 }
 
+function ActorPortrait({ name, photo }) {
+  const [failed, setFailed] = useState(false)
+  const initials = name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase()
+  return (
+    <span aria-hidden="true"
+      className="poster-shine flex size-20 items-center justify-center overflow-hidden rounded-full border border-edge text-xl font-bold text-white/75 transition-colors group-hover:border-neon group-focus-visible:border-glow sm:size-24">
+      {photo && !failed ? (
+        <img src={photo} alt="" draggable={false} loading="lazy" decoding="async" referrerPolicy="no-referrer"
+          onError={() => setFailed(true)} className="size-full object-cover object-[50%_35%]" />
+      ) : initials}
+    </span>
+  )
+}
+
 function Cast({ cast, onActor }) {
   if (!cast?.length) return null
   return (
-    <section className="mx-4 mt-5 max-w-xl">
-      <h2 className="mb-2 text-base font-bold">В ролях</h2>
-      <ul className="flex flex-wrap gap-2">
-        {cast.map(({ name, role }) => (
-          <li key={name}>
-            <button type="button" onClick={() => onActor(name)}
-              className="rounded-xl border border-edge bg-panel px-3 py-2 text-left text-sm hover:border-neon">
-              <span className="font-medium">{name}</span>
-              {role && <span className="block text-xs text-white/55">{role}</span>}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <ScrollRail title="В ролях">
+      {cast.map(({ name, role, photo_url }) => (
+        <button key={name} type="button" onClick={() => onActor(name)}
+          className="group flex w-26 shrink-0 cursor-inherit flex-col items-center rounded-xl py-1 text-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-glow sm:w-30">
+          <ActorPortrait key={photo_url} name={name} photo={photo_url} />
+          <span className="mt-2 line-clamp-2 w-full text-sm leading-tight font-semibold wrap-anywhere">{name}</span>
+          {role && <span className="mt-1 line-clamp-2 w-full text-xs leading-tight text-white/60 wrap-anywhere">{role}</span>}
+        </button>
+      ))}
+    </ScrollRail>
   )
 }
 
