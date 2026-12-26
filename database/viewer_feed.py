@@ -63,19 +63,24 @@ def new_releases(limit=8, section=None, *, user_id=None, random_order=False):
     if section:
         sql += " AND m.catalog_section=?"
         params.append(section)
-    order = "RANDOM()" if random_order else "m.movie_number DESC"
+    # Older catalogues use separate number ranges for films and series.
+    # Movies has no creation timestamp, so use SQLite insertion order.
+    order = "RANDOM()" if random_order else "m.rowid DESC"
     return database.execute(sql + f" ORDER BY {order} LIMIT ?", (*params, limit)).fetchall()
 
 
-def popular(days=30, limit=8):
+def popular(days=30, limit=8, *, user_id=None):
+    age, params = sql_filter(user_id, "m.age_rating") if user_id is not None else ("1=1", [])
     return database.execute(
-        """SELECT m.movie_number, m.movie_title, 'popular'
+        f"""SELECT m.movie_number, m.movie_title, 'popular'
         FROM (SELECT movie_number, COUNT(*) AS cnt FROM WatchEvents
-              WHERE created_at>=? GROUP BY movie_number ORDER BY cnt DESC LIMIT ?) w
+              WHERE created_at>=? GROUP BY movie_number) w
         JOIN Movies m ON m.movie_number=w.movie_number
+        JOIN CatalogSections s ON s.section_key=m.catalog_section AND s.enabled=1
+        WHERE {age}
         ORDER BY w.cnt DESC, m.movie_number DESC
         LIMIT ?""",
-        (_since(days), limit, limit),
+        (_since(days), *params, limit),
     ).fetchall()
 
 

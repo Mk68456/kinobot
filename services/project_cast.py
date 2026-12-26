@@ -28,6 +28,7 @@ def _words(text):
 
 def title_key(title):
     """Split the year suffix used by stored catalogue titles."""
+    title = str(title)
     year = _YEAR_SUFFIX.search(title)
     name = title[:year.start()] if year else title
     return " ".join(_words(name)), year[1] if year else None
@@ -104,7 +105,7 @@ async def _cached(key, load, *args):
         value = await asyncio.wait_for(load(*args), timeout=12)
     except (aiohttp.ClientError, TimeoutError, RuntimeError, json.JSONDecodeError) as error:
         # Provider exception text can include request credentials.
-        tmdb.logger.warning("TMDB cast or filmography unavailable (%s)", type(error).__name__)
+        tmdb.logger.warning("TMDB metadata unavailable (%s)", type(error).__name__)
         return []
     _cache[key] = (time.monotonic() + (_CACHE_TTL if value else 300), value)
     _cache.move_to_end(key)
@@ -126,17 +127,33 @@ async def _project_credits(kind, tmdb_id):
     return tmdb_cast(await _fetch(path))
 
 
-async def _resolve_credits(title, kind):
+async def _resolve_project(title, kind):
     term, year = title_key(title)
-    candidate_title = _YEAR_SUFFIX.sub("", title).strip()
+    candidate_title = _YEAR_SUFFIX.sub("", str(title)).strip()
     if not term:
-        return []
+        return None
     results = await tmdb.search(candidate_title, kind, limit=20)
     matches = [
-        item["tmdb_id"] for item in results
+        item for item in results
         if item.get("tmdb_id") and title_key(item["title"])[0] == term and (not year or item.get("year") == year)
     ]
-    return await _project_credits(kind, matches[0]) if len(matches) == 1 else []
+    return matches[0] if len(matches) == 1 else None
+
+
+async def _resolve_credits(title, kind):
+    match = await _resolve_project(title, kind)
+    return await _project_credits(kind, match["tmdb_id"]) if match else []
+
+
+async def _poster(title, kind, tmdb_id):
+    item = await tmdb.details(tmdb_id, kind) if tmdb_id else await _resolve_project(title, kind)
+    return item.get("poster_url") if item else None
+
+
+async def catalog_poster(title, kind, tmdb_id=None):
+    if not tmdb.TMDB_API_KEY:
+        return None
+    return await _cached(("poster", kind, tmdb_id or title), _poster, title, kind, tmdb_id) or None
 
 
 async def for_catalog(title, kind, tmdb_id=None):
@@ -174,7 +191,7 @@ async def catalog_cast(body, title, kind, tmdb_id=None):
     return local
 
 
-def _project(item):
+def tmdb_project(item):
     kind = {"movie": "movie", "tv": "series"}.get(item.get("media_type"))
     title = item.get("title") or item.get("name")
     tmdb_id = item.get("id")
@@ -206,7 +223,7 @@ async def _acting_projects(query):
     projects = {}
     credits = [item for result in results for item in result.get("cast") or []]
     for item in sorted(credits, key=lambda credit: credit.get("popularity") or 0, reverse=True):
-        card = _project(item)
+        card = tmdb_project(item)
         if card:
             projects.setdefault((card["content_type"], card["tmdb_id"]), card)
     return list(projects.values())

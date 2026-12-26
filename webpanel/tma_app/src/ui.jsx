@@ -1,5 +1,6 @@
 import { Children, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
+import { api } from './api'
 
 export function Spinner() {
   return (
@@ -24,10 +25,27 @@ function grade(item) {
   return item.kp || item.imdb || null
 }
 
-function PosterImage({ src, title }) {
-  const [failed, setFailed] = useState(false)
-  if (src && !failed) {
-    return <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+const pendingPosters = new Map()
+
+function PosterImage({ item }) {
+  const [sources, setSources] = useState(() => item.poster ? [item.poster] : [])
+  const [index, setIndex] = useState(0)
+  const { number, poster, title } = item
+  const needsLookup = index >= (poster ? 1 : 0)
+  useEffect(() => {
+    if (!needsLookup || typeof number !== 'number' || item.age_allowed === false) return
+    let active = true
+    if (!pendingPosters.has(number)) {
+      pendingPosters.set(number, api.moviePosters(number).finally(() => pendingPosters.delete(number)))
+    }
+    pendingPosters.get(number).then(({ posters }) => {
+      if (active) setSources(current => [...new Set([...current, ...posters])])
+    }).catch(() => {})
+    return () => { active = false }
+  }, [needsLookup, number, item.age_allowed])
+  if (sources[index]) {
+    return <img src={sources[index]} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+      onError={() => setIndex(i => i + 1)} className="h-full w-full object-cover" />
   }
   return <div className="flex h-full items-center justify-center p-2 text-center text-xs text-white/60">{title}</div>
 }
@@ -35,23 +53,33 @@ function PosterImage({ src, title }) {
 export function Cover({ item, className = '' }) {
   return (
     <div className={'aspect-2/3 overflow-hidden rounded-xl border border-edge/70 poster-shine ' + className}>
-      <PosterImage key={item.poster} src={item.poster} title={item.title} />
+      <PosterImage key={item.number + ':' + item.poster} item={item} />
     </div>
   )
 }
 
-export function Poster({ item, onOpen, width = 'w-32' }) {
+export function Poster({ item, onOpen, width = 'w-32', rank }) {
   const mark = grade(item)
+  const local = typeof item.number === 'number'
   return (
-    <button onClick={() => onOpen(item.number)} className={width + ' shrink-0 text-left'}>
+    <button onClick={() => onOpen(item.number)} className={width + ' min-w-0 shrink-0 self-start text-left'}>
       <div className="relative aspect-2/3 overflow-hidden rounded-xl border border-edge/70 poster-shine">
-        <PosterImage key={item.poster} src={item.poster} title={item.title} />
-        {mark && (
+        <PosterImage key={item.number + ':' + item.poster} item={item} />
+        {rank && (
+          <>
+            <span className="absolute left-2 top-2 rounded-lg bg-ink/85 px-2 py-1 text-xs font-black text-white">#{rank}</span>
+            <span className="absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-gradient-to-t from-black via-black/80 to-transparent px-2.5 pt-6 pb-2.5 text-[11px] font-semibold">
+              <span className={'size-1.5 rounded-full ' + (local ? 'bg-glow' : 'bg-violet-400')} />
+              {local ? 'В каталоге' : 'По запросу'}
+            </span>
+          </>
+        )}
+        {!rank && mark && (
           <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-bold text-glow">
             {mark}
           </span>
         )}
-        {item.content_type === 'series' && (
+        {!rank && item.content_type === 'series' && (
           <span className="absolute right-1.5 top-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] text-white/70">
             Сериал
           </span>
@@ -62,7 +90,7 @@ export function Poster({ item, onOpen, width = 'w-32' }) {
   )
 }
 
-export function ScrollRail({ title, action, children }) {
+export function ScrollRail({ title, action, controls, children }) {
   const count = Children.count(children)
   const track = useRef(null)
   const drag = useRef(null)
@@ -90,8 +118,8 @@ export function ScrollRail({ title, action, children }) {
   return (
     <section className="mt-6">
       <div className="mb-2 flex items-center justify-between gap-2 px-4">
-        <h2 className="text-base font-bold">{title}</h2>
-        <div className="flex items-center gap-2">
+        <h2 className="text-sm font-bold min-[360px]:text-base">{title}</h2>
+        <div className="flex shrink-0 items-center gap-1 min-[360px]:gap-2">
           {action}
           {(edges.left || edges.right) && [-1, 1].map(direction => (
             <button type="button" key={direction}
@@ -102,6 +130,7 @@ export function ScrollRail({ title, action, children }) {
           ))}
         </div>
       </div>
+      {controls}
       <div ref={track} aria-label={title} tabIndex={0} role="group" onScroll={sync}
         className={'no-scrollbar flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 select-none ' +
           (edges.left || edges.right ? 'cursor-grab active:cursor-grabbing' : '')}

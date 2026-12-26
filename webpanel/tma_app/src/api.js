@@ -18,6 +18,8 @@ async function call(path, options = {}) {
 
 export const api = {
   home: () => call('/home'),
+  trends: () => call('/trends'),
+  moviePosters: (number) => call('/movie/' + number + '/poster'),
   admin: () => call('/admin'),
   adminCreate: (body) => call('/admin/batches', { method: 'POST', body }),
   adminBatch: (id) => call('/admin/batches/' + id),

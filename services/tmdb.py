@@ -136,6 +136,16 @@ async def search(query: str, content_type: str = "movie", limit: int = 5):
     return results
 
 
+async def trending(kind):
+    endpoint = {"movie": "movie", "series": "tv"}[kind]
+    async with _new_session() as session:
+        data = await _get_json(
+            session, f"{_BASE_URL}/trending/{endpoint}/week",
+            {"api_key": TMDB_API_KEY, "language": "ru-RU"},
+        )
+    return data["results"]
+
+
 async def get_overview(tmdb_id, content_type: str = "movie"):
     """Отдельно подтягивает описание, если в результатах поиска его не было
     на русском - пробует ru-RU, а если там пусто (частая ситуация для не очень

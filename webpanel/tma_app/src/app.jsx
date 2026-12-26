@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { api, backButton } from './api'
-import { ErrorBox, Grid, Rail, Spinner } from './ui'
+import { Cover, ErrorBox, Grid, Poster, Rail, ScrollRail, Spinner } from './ui'
 import Movie, { ExternalProject } from './movie'
 import Admin from './admin'
 import Profile from './profile'
@@ -14,7 +14,67 @@ const TABS = [
   { key: 'profile', title: 'Профиль', icon: '👤' },
 ]
 
-function Home({ data, onOpen }) {
+function Brand() {
+  return (
+    <h1 className="text-2xl font-black tracking-tight">
+      Kino<span className="bg-gradient-to-r from-neon to-glow bg-clip-text text-transparent">Time</span>
+    </h1>
+  )
+}
+
+function Filters({ options, value, onChange }) {
+  return (
+    <div className="no-scrollbar mb-3 flex gap-2 overflow-x-auto px-4">
+      {options.map(opt => (
+        <button key={opt.key} type="button" aria-pressed={opt.key === value} onClick={() => onChange(opt.key)}
+          className={'shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ' +
+            (opt.key === value ? 'border-neon/70 bg-neon/30 text-white' : 'border-edge bg-panel text-white/65')}>
+          {opt.title}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function Weekly({ data, onOpen }) {
+  const [chart, setChart] = useState(null)
+  const [kind, setKind] = useState('movie')
+  useEffect(() => {
+    let active = true
+    api.trends().then(result => { if (active) setChart(result) }).catch(() => {})
+    return () => { active = false }
+  }, [data])
+  const options = [{ key: 'movie', title: 'Фильмы' }, { key: 'series', title: 'Сериалы' }]
+    .filter(option => chart?.[option.key]?.length)
+  if (!options.length) return null
+  const key = chart[kind]?.length ? kind : options[0].key
+  return (
+    <ScrollRail key={key} title="В тренде за неделю"
+      action={<span className="text-[11px] font-bold tracking-wider text-glow">TMDB</span>}
+      controls={<Filters options={options} value={key} onChange={setKind} />}>
+      {chart[key].map((item, index) => (
+        <Poster key={item.number} item={item} onOpen={onOpen} rank={index + 1} width="w-34 sm:w-38" />
+      ))}
+    </ScrollRail>
+  )
+}
+
+function InCatalog({ data, onOpen, onCatalog }) {
+  const [section, setSection] = useState('all')
+  const groups = (data.sections || []).filter(group => group.items?.length)
+  if (!groups.length) return <Rail title="🆕 Новинки" items={data.new} onOpen={onOpen} />
+  const options = [{ key: 'all', title: 'Все', items: data.new }, ...groups]
+  const current = options.find(group => group.key === section) || options[0]
+  return (
+    <ScrollRail key={current.key} title="Недавно добавили"
+      action={<button className="text-xs font-semibold whitespace-nowrap text-glow" onClick={() => onCatalog(current.key)}>Каталог →</button>}
+      controls={<Filters options={options} value={current.key} onChange={setSection} />}>
+      {current.items.map(item => <Poster key={item.number} item={item} onOpen={onOpen} />)}
+    </ScrollRail>
+  )
+}
+
+function Home({ data, onOpen, onCatalog }) {
   const [randomError, setRandomError] = useState('')
   const [randomBusy, setRandomBusy] = useState(false)
   const openRandom = async () => {
@@ -31,17 +91,34 @@ function Home({ data, onOpen }) {
     }
   }
   if (!data) return <Spinner />
+  const resume = data.continue?.length === 1 ? data.continue[0] : null
+  const personal = new Set([...(data.continue || []), ...(data.liked || [])].map(item => item.number))
   return (
     <>
-      <button onClick={openRandom} disabled={randomBusy}
-        className="mx-4 rounded-lg border border-edge bg-panel px-3 py-2 text-sm disabled:opacity-40">
-        🎲 Случайная карточка
-      </button>
+      <header className="mx-4 flex items-center justify-between gap-2">
+        <Brand />
+        <button onClick={openRandom} disabled={randomBusy}
+          className="rounded-full border border-edge bg-panel px-3 py-2 text-xs font-medium disabled:opacity-40">
+          🎲 Случайный выбор
+        </button>
+      </header>
       {randomError && <ErrorBox text={randomError} />}
-      <Rail title="➡️ Продолжить" items={data.continue} onOpen={onOpen} />
-      <Rail title="✨ Для вас" items={data.foryou} onOpen={onOpen} />
+      {resume ? (
+        <button onClick={() => onOpen(resume.number)}
+          className="mx-4 mt-4 flex w-[calc(100%-2rem)] items-center gap-3 rounded-2xl border border-edge bg-panel/75 p-2 text-left">
+          <Cover item={resume} className="w-12 shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-xs font-semibold text-glow">Продолжить просмотр</span>
+            <span className="mt-1 line-clamp-2 text-sm font-bold">{resume.title}</span>
+          </span>
+          <span className="mr-3 text-xl text-white/70">→</span>
+        </button>
+      ) : <Rail title="Продолжить просмотр" items={data.continue} onOpen={onOpen} />}
+      {data.external_search && <Weekly key={data.prefs?.max_age} data={data} onOpen={onOpen} />}
+      <InCatalog data={data} onOpen={onOpen} onCatalog={onCatalog} />
+      <Rail title="Популярное в KinoTime" items={data.popular} onOpen={onOpen} />
+      <Rail title="✨ Для вас" items={data.foryou?.filter(item => !personal.has(item.number))} onOpen={onOpen} />
       {(data.liked || []).length > 0 && <Rail title="👍 Понравилось" items={data.liked} onOpen={onOpen} />}
-      <Rail title="🆕 Новинки" items={data.new} onOpen={onOpen} />
       <p className="mt-8 px-4 text-xs text-white/40">
         Отметки «просмотрено», желаемое и реакции из приложения синхронизируются с ботом.
       </p>
@@ -49,9 +126,9 @@ function Home({ data, onOpen }) {
   )
 }
 
-function Catalog({ sections, onOpen }) {
+function Catalog({ sections, onOpen, initialSection }) {
   const tabs = [{ key: 'all', title: 'Всё', emoji: '🎞' }, ...sections]
-  const [section, setSection] = useState('all')
+  const [section, setSection] = useState(initialSection)
   const [items, setItems] = useState([])
   const [page, setPage] = useState(0)
   const [hasMore, setHasMore] = useState(false)
@@ -257,6 +334,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [actorSearch, setActorSearch] = useState(null)
   const [bulkTarget, setBulkTarget] = useState(null)
+  const [catalogSection, setCatalogSection] = useState('all')
   const loadHome = home === null || (tab === 'home' && selected === null)
 
   useEffect(() => {
@@ -271,6 +349,11 @@ export default function App() {
   }, [loadHome])
 
   const open = useCallback((number) => setSelected(number), [])
+  const openCatalog = (section) => {
+    setCatalogSection(section)
+    setTab('catalog')
+    window.scrollTo(0, 0)
+  }
   const openActor = (name) => {
     setActorSearch((current) => ({ name, version: (current?.version || 0) + 1 }))
     setSelected(null)
@@ -307,16 +390,12 @@ export default function App() {
   }
 
   return (
-    <main className="mx-auto max-w-2xl pb-24 pt-4">
-      <header className="mb-4 px-4">
-        <h1 className="text-2xl font-black tracking-tight">
-          Kino<span className="bg-gradient-to-r from-neon to-glow bg-clip-text text-transparent">Time</span>
-        </h1>
-      </header>
+    <main className={'mx-auto pb-24 pt-4 ' + (tab === 'home' ? 'max-w-5xl' : 'max-w-2xl')}>
+      {tab !== 'home' && <header className="mb-4 px-4"><Brand /></header>}
 
-      {tab === 'home' && <Home data={home} onOpen={open} />}
+      {tab === 'home' && <Home data={home} onOpen={open} onCatalog={openCatalog} />}
       {tab === 'admin' && <Admin target={bulkTarget} onClearTarget={() => setBulkTarget(null)} />}
-      {tab === 'catalog' && <Catalog sections={home ? home.sections : []} onOpen={open} />}
+      {tab === 'catalog' && <Catalog initialSection={catalogSection} sections={home ? home.sections : []} onOpen={open} />}
       {tab === 'search' &&
         <Search key={actorSearch?.version} initialActor={actorSearch?.name}
           onOpen={open} externalAvailable={home?.external_search} maxAge={home?.prefs?.max_age} />}
@@ -338,7 +417,7 @@ export default function App() {
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-edge bg-ink/90 backdrop-blur">
         <div className="mx-auto flex max-w-2xl">
           {(home?.admin_role ? [...TABS, { key: 'admin', title: 'Управление', icon: '⚙️' }] : TABS).map((item) => (
-            <button key={item.key} onClick={() => setTab(item.key)}
+            <button key={item.key} onClick={() => item.key === 'catalog' ? openCatalog('all') : setTab(item.key)}
               className={'flex-1 px-1 py-3 text-[11px] ' + (tab === item.key ? 'text-white' : 'text-white/45')}>
               <span className="block text-lg leading-none">{item.icon}</span>
               <span className="mt-1 block">{item.title}</span>

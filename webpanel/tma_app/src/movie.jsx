@@ -123,7 +123,7 @@ function ProjectActions({ card, botUsername, source, number }) {
       <div className="flex flex-wrap gap-2">
         <button disabled={incompleteEpisode} onClick={() => openExternal(link('r'))}
           className="rounded-lg border border-edge px-3 py-2 text-sm disabled:opacity-40">
-          {source !== 'c' ? 'Запросить добавление' : series ? 'Запросить серию или озвучку' : 'Запросить озвучку'}
+          {source !== 'c' ? 'Запросить у админа' : series ? 'Запросить серию или озвучку' : 'Запросить озвучку'}
         </button>
         {card.instant_available && (
           <button disabled={incompleteEpisode} onClick={() => openExternal(link('i'))}

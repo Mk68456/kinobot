@@ -17,6 +17,7 @@ from database import age_access, categories, people, progress, stats, viewer_fee
 from database.search import get_movie_from_numb, get_movies_by_title
 from services import instant, project_cast, tmdb
 from services.subscriptions import check_subscription
+from webpanel import tma_discovery
 
 logger = logging.getLogger(__name__)
 
@@ -125,10 +126,11 @@ def _poster_url(value):
 
 def _item(number, title, info=None):
     info = info or get_movie_from_numb(number) or {}
+    poster = _poster_url(info.get("poster_image")) or _poster_url(tma_discovery.rating_poster(number))
     return {
         "number": number,
         "title": title or info.get("movie_title"),
-        "poster": _poster_url(info.get("poster_image")),
+        "poster": poster,
         "kp": info.get("rating_kp"),
         "imdb": info.get("rating_imdb"),
         "age_rating": info.get("age_rating"),
@@ -137,8 +139,15 @@ def _item(number, title, info=None):
     }
 
 
-def _feed(rows):
-    return [_item(number, title) for number, title, _reason in rows]
+def _feed(rows, cache=None):
+    if cache is None:
+        cache = {}
+    items = []
+    for number, title, _reason in rows:
+        if number not in cache:
+            cache[number] = _item(number, title)
+        items.append(cache[number])
+    return items
 
 
 async def home(request):
@@ -151,6 +160,8 @@ async def home(request):
         bot_username = me.username or ""
     except Exception:
         logger.exception("TMA: get_me failed")
+    sections = enabled_sections()
+    cache = {}
     return web.json_response({
         "user_id": user_id,
         "bot_username": bot_username,
@@ -158,13 +169,58 @@ async def home(request):
         "external_search": bool(tmdb.TMDB_API_KEY),
         "admin_role": role(user_id) if request.get("tma_user_info") else None,
         "sections": [
-            {"key": s["key"], "title": s["title"], "emoji": s["emoji"]} for s in enabled_sections()
+            {"key": s["key"], "title": s["title"], "emoji": s["emoji"],
+             "items": _feed(viewer_feed.new_releases(12, s["key"], user_id=user_id), cache)} for s in sections
         ],
-        "continue": _feed(viewer_feed.continue_watching(user_id, 12)),
-        "foryou": _feed(viewer_feed.personal(user_id, 12)),
-        "liked": _feed(viewer_feed.liked(user_id, 12)),
-        "new": _feed(viewer_feed.new_releases(12, user_id=user_id)),
+        "continue": _feed(viewer_feed.continue_watching(user_id, 12), cache),
+        "foryou": _feed(viewer_feed.personal(user_id, 12), cache),
+        "liked": _feed(viewer_feed.liked(user_id, 12), cache),
+        "new": _feed(viewer_feed.new_releases(12, user_id=user_id), cache),
+        "popular": _feed(viewer_feed.popular(limit=12, user_id=user_id), cache),
     })
+
+
+async def trends(request):
+    user_id = request["viewer_id"]
+    result = {kind: [] for kind in tma_discovery.KINDS}
+    if not tmdb.TMDB_API_KEY:
+        return web.json_response(result)
+    charts = request.app["tma_charts"]
+    lists = await asyncio.gather(*(charts.get(kind) for kind in result))
+    if not any(lists):
+        return web.json_response(result)
+    match = tma_discovery.catalog_index(user_id)
+    external = age_access.preferences(user_id)["max_age"] == 18
+    for kind, cards in zip(result, lists):
+        seen = set()
+        for card in cards:
+            number, allowed = match(card)
+            if not allowed or (not number and not external):
+                continue
+            if number:
+                item = _item(number, None)
+                item["poster"] = item["poster"] or _poster_url(card["poster_url"])
+            else:
+                item = _project(kind, card)
+            if item["number"] not in seen:
+                result[kind].append(item)
+                seen.add(item["number"])
+    return web.json_response(result)
+
+
+async def movie_poster(request):
+    number = int(request.match_info["number"])
+    info = _movie_info(number)
+    if not age_access.allowed(request["viewer_id"], info):
+        raise web.HTTPForbidden(reason="Недоступно при текущих возрастных настройках.")
+    _, title, kind, body, tmdb_id = database.execute(_CATALOG_CAST + " WHERE m.movie_number=?", (number,)).fetchone()
+    record = tma_discovery.rating_record(body)
+    tmdb_id = tmdb_id or tma_discovery.rating_id(record)
+    if not tmdb_id and title and not project_cast.title_key(title)[1] and record.get("year"):
+        title = f"{title} ({record['year']})"
+    fallback = await project_cast.catalog_poster(title or "", kind, tmdb_id)
+    posters = [_poster_url(tma_discovery.rating_poster(number)), _poster_url(fallback)]
+    return web.json_response({"posters": list(dict.fromkeys(p for p in posters if p))})
 
 
 async def catalog(request):
@@ -568,6 +624,16 @@ class _PosterBuffer(io.BytesIO):
         return super().write(data)
 
 
+def _read_local_poster(path):
+    from data.settings import BOT_API_BASE, DATA_DIR
+    root = (DATA_DIR / "telegram-bot-api").resolve()
+    path = path.resolve(strict=True)
+    if BOT_API_BASE != "http://127.0.0.1:8081" or not path.is_relative_to(root) or not path.is_file():
+        raise ValueError("Invalid local poster path")
+    with path.open("rb") as stream:
+        return stream.read(MAX_POSTER_BYTES + 1)
+
+
 async def media(request):
     file_id = request.match_info["file_id"]
     if (not re.fullmatch(r"[A-Za-z0-9_-]+", file_id)
@@ -586,11 +652,16 @@ async def media(request):
             content_type = _IMAGE_TYPES.get(Path(file.file_path).suffix.lower())
             if not content_type or (file.file_size or 0) > MAX_POSTER_BYTES:
                 raise ValueError("Invalid catalog poster")
-            result = await bot.download_file(file.file_path, destination=_PosterBuffer(), timeout=10)
-            body = result.getvalue()
-            if len(body) > MAX_POSTER_BYTES:
+            path = Path(file.file_path)
+            if path.is_absolute():
+                body = await asyncio.to_thread(_read_local_poster, path)
+            else:
+                result = await bot.download_file(file.file_path, destination=_PosterBuffer(), timeout=10)
+                body = result.getvalue()
+            if not body or len(body) > MAX_POSTER_BYTES:
                 raise ValueError("Oversized catalog poster")
-        except Exception:
+        except Exception as error:
+            logger.warning("TMA poster unavailable (%s)", type(error).__name__)
             raise web.HTTPNotFound(reason="Постер недоступен.") from None
         cache[file_id] = (body, content_type, time.monotonic() + MEDIA_CACHE_SECONDS)
         cache.move_to_end(file_id)
@@ -632,6 +703,7 @@ async def asset(request):
 def configure(app, bot, config, public_url):
     app["tma_token"] = bot_token(bot)
     app["tma_media"] = OrderedDict()
+    app["tma_charts"] = tma_discovery.WeeklyCharts()
     dev_user = getattr(config, "TMA_DEV_USER", 0)
     local_preview = (
         public_url.scheme == "http" and public_url.hostname in LOCAL_HOSTS
@@ -646,6 +718,7 @@ def configure(app, bot, config, public_url):
         web.get("/tma/static/{name}", asset),
         web.get("/tma/media/{file_id}", media),
         web.get("/tma/api/home", _viewer(home)),
+        web.get("/tma/api/trends", _viewer(trends)),
         web.get("/tma/api/catalog", _viewer(catalog)),
         web.get("/tma/api/search", _viewer(search)),
         web.get("/tma/api/external", _viewer(external_search)),
@@ -653,6 +726,7 @@ def configure(app, bot, config, public_url):
         web.get("/tma/api/random", _viewer(random_movie)),
         web.get("/tma/api/movie/{number}", _viewer(movie)),
         web.get("/tma/api/movie/{number}/cast", _viewer(movie_cast)),
+        web.get("/tma/api/movie/{number}/poster", _viewer(movie_poster)),
         web.post("/tma/api/rating", _viewer(set_rating)),
         web.get("/tma/api/profile", _viewer(profile_get)),
         web.post("/tma/api/profile", _viewer(profile_name)),
