@@ -87,12 +87,22 @@ function Rating({ rating, onSet, busy }) {
   )
 }
 
-function FullSeriesButton({ card, onBulk }) {
-  if (!onBulk || card.content_type !== 'series') return null
+function BulkButton({ card, onBulk }) {
+  if (!onBulk || !['movie', 'series'].includes(card.content_type)) return null
   return (
     <button type="button" onClick={() => onBulk(card)}
-      className="mx-4 mt-4 rounded-xl border border-neon/70 bg-neon/20 px-4 py-2 text-sm font-bold">
-      Выгрузить сериал целиком
+      className="mx-4 mt-3 flex w-[calc(100%-2rem)] items-center gap-3 rounded-xl border border-neon/60 bg-neon/15 px-4 py-3 text-left">
+      <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-violet-300">
+        <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+      </svg>
+      <span className="flex-1">
+        <span className="block text-sm font-bold">Массовая выгрузка</span>
+        <span className="mt-0.5 block text-xs text-white/65">
+          {card.content_type === 'series' ? 'Все сезоны и серии' : 'Выбрать озвучки и качество'}
+        </span>
+      </span>
+      <span aria-hidden="true" className="text-lg text-violet-300">→</span>
     </button>
   )
 }
@@ -173,7 +183,7 @@ export function ExternalProject({ selection, botUsername, onClose, onActor, onBu
             </div>
           </div>
           <ProjectActions card={card} botUsername={botUsername} source={kind === 'series' ? 's' : 'm'} number={id} />
-          <FullSeriesButton card={card} onBulk={onBulk} />
+          <BulkButton card={card} onBulk={onBulk} />
           <Cast cast={card.cast} onActor={onActor} />
         </>
       )}
@@ -298,7 +308,7 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
           )}
 
           {card.age_allowed && <ProjectActions card={card} botUsername={botUsername} source="c" number={number} />}
-          <FullSeriesButton card={card} onBulk={onBulk} />
+          <BulkButton card={card} onBulk={onBulk} />
 
           {card.age_allowed && <Rating rating={card.rating} onSet={rate} busy={busy} />}
           {card.age_allowed && <Cast cast={cast} onActor={onActor} />}

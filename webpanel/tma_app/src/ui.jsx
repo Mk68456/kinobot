@@ -98,10 +98,13 @@ export function ScrollRail({ title, action, controls, children }) {
   const [edges, setEdges] = useState({ left: false, right: false })
   const sync = () => {
     const node = track.current
+    // A queued resize may arrive after React has detached the rail.
+    if (!node) return
     setEdges({ left: node.scrollLeft > 2, right: node.scrollLeft + node.clientWidth < node.scrollWidth - 2 })
   }
 
   useEffect(() => {
+    if (!track.current) return
     const resize = new ResizeObserver(sync)
     resize.observe(track.current)
     sync()

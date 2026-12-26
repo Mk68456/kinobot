@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { api, backButton } from './api'
 import { Cover, ErrorBox, Grid, Poster, Rail, ScrollRail, Spinner } from './ui'
@@ -77,17 +77,22 @@ function InCatalog({ data, onOpen, onCatalog }) {
 function Home({ data, onOpen, onCatalog }) {
   const [randomError, setRandomError] = useState('')
   const [randomBusy, setRandomBusy] = useState(false)
+  const randomRequest = useRef(null)
+  useEffect(() => () => randomRequest.current?.abort(), [])
   const openRandom = async () => {
+    const controller = new AbortController()
+    randomRequest.current = controller
     setRandomBusy(true)
     setRandomError('')
     try {
-      const result = await api.random()
+      const result = await api.random(controller.signal)
+      if (controller.signal.aborted) return
       if (result.number) onOpen(result.number)
       else setRandomError('Подходящих карточек пока нет.')
     } catch (e) {
-      setRandomError(e.message)
+      if (!controller.signal.aborted) setRandomError(e.message)
     } finally {
-      setRandomBusy(false)
+      if (!controller.signal.aborted) setRandomBusy(false)
     }
   }
   if (!data) return <Spinner />
@@ -128,29 +133,30 @@ function Home({ data, onOpen, onCatalog }) {
 
 function Catalog({ sections, onOpen, initialSection }) {
   const tabs = [{ key: 'all', title: 'Всё', emoji: '🎞' }, ...sections]
-  const [section, setSection] = useState(initialSection)
+  const [request, setRequest] = useState({ section: initialSection, page: 0 })
+  const { section, page } = request
   const [items, setItems] = useState([])
-  const [page, setPage] = useState(0)
   const [hasMore, setHasMore] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const load = useCallback(async (nextPage, key) => {
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     setBusy(true)
-    try {
-      const value = await api.catalog(nextPage, key, 'all')
-      setItems((old) => (nextPage === 0 ? value.items : [...old, ...value.items]))
-      setPage(nextPage)
+    setError('')
+    if (page === 0) setItems([])
+    api.catalog(page, section, 'all', signal).then(value => {
+      if (signal.aborted) return
+      setItems(old => page === 0 ? value.items : [...old, ...value.items])
       setHasMore(value.has_more)
-      setError('')
-    } catch (e) {
-      setError(e.message)
-    } finally {
-      setBusy(false)
-    }
-  }, [])
-
-  useEffect(() => { load(0, section) }, [section, load])
+    }).catch(e => {
+      if (!signal.aborted) setError(e.message)
+    }).finally(() => {
+      if (!signal.aborted) setBusy(false)
+    })
+    return () => controller.abort()
+  }, [request])
 
   return (
     <div>
@@ -158,7 +164,7 @@ function Catalog({ sections, onOpen, initialSection }) {
         {tabs.map((tab) => (
           <button
             key={tab.key}
-            onClick={() => setSection(tab.key)}
+            onClick={() => setRequest({ section: tab.key, page: 0 })}
             className={'shrink-0 rounded-full border px-3 py-1.5 text-sm ' +
               (section === tab.key ? 'border-neon bg-neon/25 font-semibold' : 'border-edge bg-panel text-white/70')}
           >
@@ -167,9 +173,9 @@ function Catalog({ sections, onOpen, initialSection }) {
         ))}
       </div>
       {items.length > 0 && <Grid items={items} onOpen={onOpen} />}
-      {error && <ErrorBox text={error} onRetry={() => load(page, section)} />}
-      {hasMore && !busy && (
-        <button onClick={() => load(page + 1, section)} className="mx-auto mt-5 block rounded-xl border border-edge bg-panel px-4 py-2 text-sm">
+      {error && <ErrorBox text={error} onRetry={() => setRequest({ ...request })} />}
+      {hasMore && !busy && !error && (
+        <button onClick={() => setRequest({ section, page: page + 1 })} className="mx-auto mt-5 block rounded-xl border border-edge bg-panel px-4 py-2 text-sm">
           Показать ещё
         </button>
       )}
@@ -294,14 +300,25 @@ function Search({ onOpen, externalAvailable, maxAge, initialActor = '' }) {
   )
 }
 
-function Wishlist({ onOpen }) {
+function Wishlist({ onOpen, visible }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
 
-  const load = () => api.wishlist().then(setData).catch((e) => setError(e.message))
-  useEffect(load, [])
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    if (!visible) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setError('')
+    api.wishlist(signal).then(value => {
+      if (!signal.aborted) setData(value)
+    }).catch(e => {
+      if (!signal.aborted) setError(e.message)
+    })
+    return () => controller.abort()
+  }, [attempt, visible])
 
-  if (error) return <ErrorBox text={error} onRetry={load} />
+  if (error) return <ErrorBox text={error} onRetry={() => setAttempt(n => n + 1)} />
   if (!data) return <Spinner />
   return (
     <>
@@ -360,11 +377,13 @@ export default function App() {
     setTab('search')
   }
   const openBulk = (card) => {
-    const datedTitle = card.tmdb_id ? null : card.title.match(/^(.*?)\s*\(((?:19|20)[0-9]{2})\)\s*$/)
+    const title = String(card.title)
+    const datedTitle = card.tmdb_id ? null : title.match(/^(.*?)\s*\(((?:19|20)[0-9]{2})\)\s*$/)
     setBulkTarget({
-      title: datedTitle?.[1] || card.title,
+      title: datedTitle?.[1] || title,
+      content_type: card.content_type,
       year: datedTitle?.[2] || card.year || '',
-      source: card.tmdb_id ? { tmdb_id: card.tmdb_id } : { catalog_number: card.number },
+      source: card.tmdb_id ? { tmdb_id: card.tmdb_id, content_type: card.content_type } : { catalog_number: card.number },
     })
     setSelected(null)
     setTab('admin')
@@ -399,7 +418,7 @@ export default function App() {
       {tab === 'search' &&
         <Search key={actorSearch?.version} initialActor={actorSearch?.name}
           onOpen={open} externalAvailable={home?.external_search} maxAge={home?.prefs?.max_age} />}
-      {tab === 'wishlist' && <Wishlist key={selected === null ? "list" : "card"} onOpen={open} />}
+      {tab === 'wishlist' && <Wishlist visible={selected === null} onOpen={open} />}
       {tab === 'profile' && <Profile onOpen={open} onAgeChange={(prefs) => setHome((current) => ({ ...current, prefs }))} />}
 
       <AnimatePresence>

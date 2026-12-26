@@ -10,6 +10,7 @@ _TITLE_YEAR = re.compile(r'\s*\(((?:19|20)[0-9]{2})\)\s*$')
 
 
 def split_title(title):
+    title = str(title)  # Legacy catalogues store numeric titles as integers.
     match = _TITLE_YEAR.search(title)
     return (title[:match.start()].strip(), match[1]) if match else (title.strip(), None)
 
@@ -37,7 +38,7 @@ def title_number(payload):
     number = payload.get('catalog_number')
     if number is not None:
         if row and row[0] != number:
-            raise ValueError('Этот сериал уже привязан к другой карточке каталога.')
+            raise ValueError('Этот проект уже привязан к другой карточке каталога.')
         _check_link(number, payload)
         return number
     if row:

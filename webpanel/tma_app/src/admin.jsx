@@ -131,7 +131,9 @@ function CreatorSettings({ data, busy, onSave, onChangeAdmin }) {
 
 export default function Admin({ target, onClearTarget }) {
   const [data, setData] = useState(null)
-  const [project, setProject] = useState(() => target ? { ...EMPTY_PROJECT, title: target.title, year: target.year } : EMPTY_PROJECT)
+  const [project, setProject] = useState(() => target
+    ? { content_type: target.content_type, title: target.title, year: target.year }
+    : EMPTY_PROJECT)
   const [active, setActive] = useState(null)
   const [settings, setSettings] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -139,6 +141,10 @@ export default function Admin({ target, onClearTarget }) {
   const [notice, setNotice] = useState('')
   const activeId = active?.id
   const activeStatus = active?.status
+
+  useEffect(() => {
+    if (activeId) window.scrollTo(0, 0)
+  }, [activeId])
 
   const load = async () => {
     const result = await api.admin()
@@ -197,7 +203,7 @@ export default function Admin({ target, onClearTarget }) {
   return (
     <div className="space-y-4 px-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-bold">Массовая загрузка</h2>
+        <h2 className="text-lg font-bold">Массовая выгрузка</h2>
         <button className={BUTTON} disabled={busy} onClick={() => operate(async () => {
           await load()
           if (active) setActive(await api.adminBatch(active.id))
@@ -209,14 +215,16 @@ export default function Admin({ target, onClearTarget }) {
       {!data && !error && <Spinner />}
       {data && (
         <>
-          <form className="space-y-3 rounded-xl border border-edge bg-panel p-3"
+          {!active && <form className="space-y-3 rounded-xl border border-edge bg-panel p-3"
             onSubmit={(e) => { e.preventDefault(); operate(async () => {
               const batch = await api.adminCreate(target ? { ...target.source, year: project.year } : project)
               setActive(batch)
               clearProject()
               await load()
             }) }}>
-            {target && <h3 className="font-semibold">Все сезоны и серии</h3>}
+            {target && <h3 className="font-semibold">
+              {project.content_type === 'series' ? 'Все сезоны и серии' : 'Озвучки и качество фильма'}
+            </h3>}
             <label className="block text-sm">Название проекта
               <input className={FIELD} required readOnly={Boolean(target)} maxLength={180} value={project.title}
                 onChange={(e) => edit('title', e.target.value)} />
@@ -240,19 +248,7 @@ export default function Admin({ target, onClearTarget }) {
               {target && <button type="button" className={BUTTON} disabled={busy} onClick={clearProject}>Другой проект</button>}
             </div>
             {!data.enabled && <p className="text-sm text-warn">Быстрая выдача выключена.</p>}
-          </form>
-
-          {data.batches.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="font-semibold">Партии</h3>
-              {data.batches.map(batch => (
-                <button key={batch.id} className={BUTTON + ' w-full text-left'} disabled={busy}
-                  onClick={() => operate(async () => setActive(await api.adminBatch(batch.id)))}>
-                  {batch.title} ({batch.year}) · {STATES[batch.status] || batch.status}
-                </button>
-              ))}
-            </section>
-          )}
+          </form>}
           {active && (
             <section className="space-y-3 rounded-xl border border-edge bg-panel p-3">
               <h3 className="font-semibold">{active.title} ({active.year})</h3>
@@ -281,6 +277,20 @@ export default function Admin({ target, onClearTarget }) {
             </section>
           )}
 
+          {active && <button className={BUTTON} disabled={busy} onClick={() => setActive(null)}>
+            {target ? 'К выбранному проекту' : 'Новая партия'}
+          </button>}
+          {data.batches.length > 0 && (
+            <section className="space-y-2">
+              <h3 className="font-semibold">Партии</h3>
+              {data.batches.map(batch => (
+                <button key={batch.id} className={BUTTON + ' w-full text-left'} disabled={busy}
+                  onClick={() => operate(async () => setActive(await api.adminBatch(batch.id)))}>
+                  {batch.title} ({batch.year}) · {STATES[batch.status] || batch.status}
+                </button>
+              ))}
+            </section>
+          )}
           {data.role === 'creator' && (settings ? (
             <CreatorSettings data={settings} busy={busy} onSave={form => operate(async () => {
               setSettings(await api.adminSaveSettings({

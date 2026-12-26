@@ -8,6 +8,7 @@ async function call(path, options = {}) {
   if (data) headers.Authorization = 'tma ' + data
   const response = await fetch('/tma/api' + path, {
     method: options.method || 'GET',
+    signal: options.signal,
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
   })
@@ -27,16 +28,16 @@ export const api = {
   adminSettings: () => call('/admin/settings'),
   adminSaveSettings: (body) => call('/admin/settings', { method: 'POST', body }),
   adminChange: (code, add) => call('/admin/administrators', { method: 'POST', body: { code, add } }),
-  catalog: (page, section, type) =>
-    call('/catalog?page=' + page + '&section=' + encodeURIComponent(section) + '&type=' + encodeURIComponent(type)),
+  catalog: (page, section, type, signal) =>
+    call('/catalog?page=' + page + '&section=' + encodeURIComponent(section) + '&type=' + encodeURIComponent(type), { signal }),
   search: (query, type, by = 'title') =>
     call('/search?' + new URLSearchParams({ q: query, type: type || 'all', by })),
   movie: (number) => call('/movie/' + number),
   movieCast: (number) => call('/movie/' + number + '/cast'),
-  random: () => call('/random'),
+  random: (signal) => call('/random', { signal }),
   searchExternal: (query) => call('/external?q=' + encodeURIComponent(query)),
   project: (kind, id) => call('/external/' + kind + '/' + id),
-  wishlist: () => call('/wishlist'),
+  wishlist: (signal) => call('/wishlist', { signal }),
   toggleWish: (number, on) => call('/wishlist', { method: 'POST', body: { number, on } }),
   feedback: (number, state) => call('/feedback', { method: 'POST', body: { number, state } }),
   rate: (number, score) => call('/rating', { method: 'POST', body: { number, score } }),

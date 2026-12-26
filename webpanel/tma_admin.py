@@ -58,28 +58,31 @@ async def _batch_project(data):
     if 'catalog_number' in data:
         number = data['catalog_number']
         if 'tmdb_id' in data or type(number) is not int or not 0 < number < 2**63:
-            raise ValueError('Некорректная карточка сериала.')
+            raise ValueError('Некорректная карточка каталога.')
         row = database.execute(
-            "SELECT movie_title FROM Movies WHERE movie_number=? AND content_type='series'", (number,),
+            "SELECT movie_title,content_type FROM Movies WHERE movie_number=? AND content_type IN ('movie','series')",
+            (number,),
         ).fetchone()
         if not row or not row[0]:
-            raise web.HTTPNotFound(reason='Карточка сериала не найдена.')
+            raise web.HTTPNotFound(reason='Карточка каталога не найдена.')
         title, stored_year = provider_catalog.split_title(row[0])
         year = data.get('year')
         if stored_year and year not in (None, '', stored_year):
-            raise ValueError('Год должен совпадать с годом в карточке сериала.')
-        return {'title': title, 'year': stored_year or year, 'content_type': 'series', 'catalog_number': number}
+            raise ValueError('Год должен совпадать с годом в карточке каталога.')
+        return {'title': title, 'year': stored_year or year, 'content_type': row[1], 'catalog_number': number}
     if 'tmdb_id' in data:
         from services import tmdb
 
         number = data['tmdb_id']
-        if type(number) is not int or not 0 < number < 10**15:
+        # Older Mini App clients only supported series and omitted the kind.
+        kind = data.get('content_type', 'series')
+        if type(number) is not int or not 0 < number < 10**15 or kind not in ('movie', 'series'):
             raise ValueError('Некорректная карточка TMDB.')
-        card = await tmdb.details(number, 'series')
+        card = await tmdb.details(number, kind)
         if not card:
-            raise web.HTTPNotFound(reason='Сериал в TMDB не найден.')
+            raise web.HTTPNotFound(reason='Проект в TMDB не найден.')
         return {
-            'title': card['title'], 'year': card.get('year') or data.get('year'), 'content_type': 'series',
+            'title': card['title'], 'year': card.get('year') or data.get('year'), 'content_type': kind,
             'metadata': {'description': str(card.get('overview') or '')[:2500],
                          'poster_url': str(card.get('poster_url') or '')[:1000]},
         }
