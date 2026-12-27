@@ -9,6 +9,7 @@ async function call(path, options = {}) {
   const response = await fetch('/tma/api' + path, {
     method: options.method || 'GET',
     signal: options.signal,
+    keepalive: options.keepalive,
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
   })
@@ -19,6 +20,9 @@ async function call(path, options = {}) {
 
 export const api = {
   home: () => call('/home'),
+  player: (body, signal) => call('/player', { method: 'POST', body, signal }),
+  position: body => call('/player/position', { method: 'POST', body, keepalive: true }),
+  episodeArt: (number, season, signal) => call('/movie/' + number + '/seasons/' + season + '/art', { signal }),
   order: body => call('/orders', { method: 'POST', body }),
   orders: () => call('/orders'),
   options: id => call('/orders/options/' + id),

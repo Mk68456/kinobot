@@ -100,12 +100,14 @@ class PreviewStream:
     async def handle(self, request):
         return await self.stream(request, request.match_info['id'], request['admin_id'])
 
-    async def stream(self, request, asset_id=None, admin_id=None, download_headers=None, *, reference=None):
+    async def stream(self, request, asset_id=None, admin_id=None, download_headers=None, *, reference=None, verify=None):
         async with self.slots:
             if reference is not None:
                 client, message = await self.storage_source(reference)
             else:
                 client, message = await self.source(asset_id, admin_id)
+            if verify:
+                verify()
             size = message.document.size
             if not size:
                 raise ValueError('Видео пустое.')
@@ -119,6 +121,10 @@ class PreviewStream:
                        'X-Content-Type-Options': 'nosniff'}
             if download_headers:
                 headers.update(download_headers)
+                if verify and mime not in ('video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska',
+                                          'video/mpeg', 'video/x-msvideo'):
+                    from webpanel.tma_download import video_mime
+                    headers['Content-Type'] = video_mime(Path(getattr(getattr(message, 'file', None), 'name', '') or ''))
             if status == 206:
                 headers['Content-Range'] = f'bytes {start}-{end}/{size}'
             if request.method == 'HEAD':

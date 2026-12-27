@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
+import { fileKey, filmFiles, formatTime, OpenPlayer, qualityLabel, startPoint, voiceLabel } from './playerModel'
 import { motion } from 'framer-motion'
 import { api, openExternal } from './api'
 import { Download, ProjectActions } from './orders'
@@ -14,10 +15,6 @@ function Action({ active, onClick, children, tone = 'neon' }) {
   )
 }
 
-const fileKey = file => file.entry + '-' + file.variant
-const voiceLabel = file => file.voice || 'Основная озвучка'
-const qualityLabel = file => file.quality === 'source' ? 'Исходное качество' : file.quality || 'Исходный файл'
-
 function Choice({ selected, onClick, children }) {
   return <button type="button" aria-pressed={selected} onClick={onClick}
     className={'min-h-10 max-w-full break-words rounded-xl border px-3 py-2 text-sm font-semibold ' +
@@ -26,7 +23,7 @@ function Choice({ selected, onClick, children }) {
   </button>
 }
 
-function FilePicker({ number, files }) {
+function FilePicker({ number, files, play }) {
   const [picked, setPicked] = useState('')
   const selected = files.find(file => fileKey(file) === picked) || files[0]
   if (!selected) return null
@@ -51,21 +48,23 @@ function FilePicker({ number, files }) {
         </Choice>)}
       </div>
     </div>
-    <Download key={fileKey(selected)} number={number} choice={selected} />
+    <div className="kt-file-actions">
+      <button className="kt-watch" onClick={() => play(selected)}>▶ Смотреть</button>
+      <Download key={fileKey(selected)} number={number} choice={selected} />
+    </div>
   </div>
 }
 
-function FilmFiles({ card }) {
-  const files = card.groups.flatMap(group => group.episodes.flatMap(episode => episode.variants || []))
-  if (card.main_file) files.unshift({ entry: 0, variant: 0, voice: 'Основной файл', quality: '' })
+function FilmFiles({ card, play }) {
+  const files = filmFiles(card)
   if (!files.length) return null
   return <section id="catalog-files" className="mx-4 mt-6 scroll-mt-16 space-y-3">
     <h2 className="text-base font-bold">Озвучки</h2>
-    <FilePicker number={card.number} files={files} />
+    <FilePicker number={card.number} files={files} play={play} />
   </section>
 }
 
-function Episode({ number, episode, onToggle, disabled }) {
+function Episode({ number, episode, onToggle, disabled, play }) {
   const [open, setOpen] = useState(false)
   const available = !!episode.variants?.length
   return <div className="border-t border-edge/60">
@@ -80,7 +79,7 @@ function Episode({ number, episode, onToggle, disabled }) {
         {episode.watched ? '✅' : '⬜'}
       </button>
     </div>
-    {open && available && <div className="p-2 pt-0"><FilePicker number={number} files={episode.variants} /></div>}
+    {open && available && <div className="p-2 pt-0"><FilePicker number={number} files={episode.variants} play={play} /></div>}
   </div>
 }
 
@@ -212,6 +211,7 @@ export function ExternalProject({ selection, onClose, onActor, onBulk, onOpen })
 }
 
 export default function Movie({ number, botUsername, onClose, onOpen, onActor, onBulk }) {
+  const openPlayer = useContext(OpenPlayer)
   const [card, setCard] = useState(null)
   const [error, setError] = useState('')
   const [cast, setCast] = useState([])
@@ -275,6 +275,8 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
   }
 
   const link = botUsername ? 'https://t.me/' + botUsername + '?start=movie_' + number : null
+  const start = card?.age_allowed ? startPoint(card) : null
+  const play = choice => openPlayer({ card, choice, refresh: load })
 
   return (
     <motion.div
@@ -323,8 +325,16 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
             {card.trailer && <Action onClick={() => openExternal(card.trailer)}>🎞 Трейлер</Action>}
           </fieldset>
 
+          {start && <div className="mx-4 mt-3">
+            <button className="kt-watch" onClick={() => play(start.choice)}>
+              ▶ {start.elapsed ? 'Продолжить с ' + formatTime(start.elapsed) : 'Смотреть в приложении'}
+            </button>
+            {start.episode.seasonTitle && <p className="mt-1 text-center text-xs text-white/65">
+              {start.episode.seasonTitle} · {start.episode.title}
+            </p>}
+          </div>}
           {card.age_allowed && link && (
-            <button type="button" onClick={() => openExternal(link)} className="mx-4 mt-3 block w-[calc(100%-2rem)] rounded-xl bg-gradient-to-r from-neon to-glow py-3 text-center text-sm font-bold text-ink">
+            <button type="button" onClick={() => openExternal(link)} className="mx-4 mt-2 block w-[calc(100%-2rem)] rounded-xl border border-edge py-2.5 text-sm font-semibold text-white/75">
               ▶️ Смотреть в Telegram-боте
             </button>
           )}
@@ -347,7 +357,7 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
             </p>
           )}
 
-          {card.age_allowed && card.content_type === 'movie' && <FilmFiles card={card} />}
+          {card.age_allowed && card.content_type === 'movie' && <FilmFiles card={card} play={play} />}
           {card.age_allowed && card.content_type === 'series' && card.groups.length > 0 && (
             <section id="catalog-files" className="mt-6 scroll-mt-16">
               <h2 className="px-4 text-base font-bold">Сезоны</h2>
@@ -362,7 +372,7 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
                     )}
                   </div>
                   {group.episodes.map(episode => (
-                    <Episode key={episode.id} number={number} episode={episode} disabled={busy}
+                    <Episode key={episode.id} number={number} episode={episode} disabled={busy} play={play}
                       onToggle={item => markWatched('e', item.id, !item.watched)} />
                   ))}
                 </div>

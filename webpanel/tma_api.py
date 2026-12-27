@@ -13,6 +13,7 @@ from aiohttp import web
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 
 from database.connection import database
+from database import tma_playback
 from database import age_access, categories, people, progress, stats, viewer_feed, viewer_ratings, wishlist
 from database.search import get_movie_from_numb, get_movies_by_title
 from services import instant, project_cast, project_ratings, tmdb
@@ -174,7 +175,7 @@ async def home(request):
             {"key": s["key"], "title": s["title"], "emoji": s["emoji"],
              "items": _feed(viewer_feed.new_releases(12, s["key"], user_id=user_id), cache)} for s in sections
         ],
-        "continue": _feed(viewer_feed.continue_watching(user_id, 12), cache),
+        "continue": _feed(tma_playback.recent(user_id, viewer_feed.continue_watching(user_id, 12)), cache),
         "foryou": _feed(viewer_feed.personal(user_id, 12), cache),
         "liked": _feed(viewer_feed.liked(user_id, 12), cache),
         "new": _feed(viewer_feed.new_releases(12, user_id=user_id), cache),
@@ -444,6 +445,7 @@ async def movie(request):
             if details:
                 project_ratings.remember(item['content_type'], details)
                 item['tmdb_rating'] = project_ratings.rating(number)
+    age_allowed = age_allowed and age_access.allowed(user_id, get_movie_from_numb(number))
     variants = tma_variants.choices(number, item["content_type"] == "series") if age_allowed else {}
     item.update({
         "description": info.get("card_description"),
@@ -457,6 +459,7 @@ async def movie(request):
         "watched": progress.is_watched(user_id, number, item["content_type"]),
         "groups": _groups(user_id, number, item["content_type"], variants) if age_allowed else [],
         "main_file": bool(age_allowed and item["content_type"] == "movie" and info.get("movie_file")),
+        "playback": tma_playback.positions(user_id, number) if age_allowed else [],
         "similar": _feed(viewer_feed.similar(number, user_id=user_id)) if age_allowed else [],
     })
     return web.json_response(item)
@@ -534,6 +537,7 @@ async def set_watched(request):
         number, _category = progress.set_watched(user_id, kind, item_id, enabled)
         if not age_access.allowed(user_id, get_movie_from_numb(number)):
             raise web.HTTPForbidden(reason="Недоступно при текущих возрастных настройках.")
+        tma_playback.reset(user_id, number, kind, item_id)
     return web.json_response({"ok": True})
 
 
@@ -759,3 +763,5 @@ def configure(app, bot, config, public_url):
     configure_admin(app)
     from webpanel.tma_orders import configure as configure_orders
     configure_orders(app)
+    from webpanel.tma_player import configure as configure_player
+    configure_player(app)

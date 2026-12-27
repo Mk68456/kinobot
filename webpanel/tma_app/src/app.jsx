@@ -5,6 +5,8 @@ import { Cover, ErrorBox, Grid, Poster, Rail, ScrollRail, Spinner } from './ui'
 import Movie, { ExternalProject } from './movie'
 import Admin from './admin'
 import Profile from './profile'
+import Player from './player'
+import { OpenPlayer } from './playerModel'
 
 const TABS = [
   { key: 'home', title: 'Главная', icon: '🏠' },
@@ -345,6 +347,8 @@ function Wishlist({ onOpen, visible }) {
 }
 
 export default function App() {
+  const [player, setPlayer] = useState(null)
+  const playerBack = useRef(null)
   const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') === 'search' ? 'search' : 'home')
   const [home, setHome] = useState(null)
   const [selected, setSelected] = useState(null)
@@ -352,7 +356,7 @@ export default function App() {
   const [actorSearch, setActorSearch] = useState(null)
   const [bulkTarget, setBulkTarget] = useState(null)
   const [catalogSection, setCatalogSection] = useState('all')
-  const loadHome = home === null || (tab === 'home' && selected === null)
+  const loadHome = home === null || (tab === 'home' && selected === null && !player)
 
   useEffect(() => {
     if (!loadHome) return
@@ -391,12 +395,13 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (player) return backButton(() => playerBack.current?.())
     if (selected === null && tab === "home") return
     return backButton(() => {
       if (selected !== null) setSelected(null)
       else setTab('home')
     })
-  }, [selected, tab])
+  }, [selected, tab, player])
 
   if (error) {
     return (
@@ -409,7 +414,8 @@ export default function App() {
   }
 
   return (
-    <main className={'mx-auto pb-24 pt-4 ' + (tab === 'home' ? 'max-w-5xl' : 'max-w-2xl')}>
+    <OpenPlayer.Provider value={setPlayer}>
+    <main inert={!!player} className={'mx-auto pb-24 pt-4 ' + (tab === 'home' ? 'max-w-5xl' : 'max-w-2xl')}>
       {tab !== 'home' && <header className="mb-4 px-4"><Brand /></header>}
 
       {tab === 'home' && <Home data={home} onOpen={open} onCatalog={openCatalog} />}
@@ -449,5 +455,7 @@ export default function App() {
         </div>
       </nav>
     </main>
+    {player && <Player source={player} backRef={playerBack} onClose={() => setPlayer(null)} />}
+    </OpenPlayer.Provider>
   )
 }

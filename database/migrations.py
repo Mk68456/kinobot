@@ -568,6 +568,18 @@ def _tma_orders():
 MIGRATIONS += (_tma_orders,)
 
 
+def _tma_playback():
+    database.execute("""CREATE TABLE IF NOT EXISTS TmaPlayback (
+        user_id INTEGER NOT NULL, movie_number INTEGER NOT NULL, job_id TEXT NOT NULL,
+        episode_id INTEGER NOT NULL, entry INTEGER NOT NULL, variant INTEGER NOT NULL,
+        elapsed INTEGER NOT NULL, duration INTEGER NOT NULL, updated REAL NOT NULL,
+        PRIMARY KEY(user_id,movie_number,job_id,episode_id))""")
+    database.execute("CREATE INDEX IF NOT EXISTS idx_playback_recent ON TmaPlayback(user_id,updated DESC)")
+
+
+MIGRATIONS += (_tma_playback,)
+
+
 def migrate(backup_dir=None):
     version = database.execute("PRAGMA user_version").fetchone()[0]
     if version > len(MIGRATIONS):

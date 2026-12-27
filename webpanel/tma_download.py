@@ -1,6 +1,7 @@
 """Short-lived grants for an instant job or one published catalogue file."""
 import asyncio
 from collections import OrderedDict
+import os
 from pathlib import Path
 import secrets
 import time
@@ -88,15 +89,68 @@ async def download(request):
                'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, no-store',
                'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': 'https://web.telegram.org',
                'Referrer-Policy': 'no-referrer'}
+    return await send_file(request, file_id, headers, check_file)
+
+
+def video_mime(path):
+    return {'.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
+            '.avi': 'video/x-msvideo', '.mpeg': 'video/mpeg', '.mpg': 'video/mpeg'}.get(path.suffix.lower(), 'video/mp4')
+
+
+def video_range(request, headers, size):
+    from webpanel.media_preview import byte_range
+    try:
+        start, end, status = byte_range(request.headers.get('Range'), size)
+    except ValueError:
+        raise web.HTTPRequestRangeNotSatisfiable(headers={'Content-Range': f'bytes */{size}'}) from None
+    headers.update({'Accept-Ranges': 'bytes', 'Content-Length': str(end - start + 1)})
+    if status == 206:
+        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    return start, end, status
+
+
+async def local_stream(request, path, headers):
+    # Windows TransmitFile can hold a cancelled range open when a viewer changes tracks.
+    # Bounded writes let the transport release the old stream on a disconnect.
+    with path.open('rb') as source:
+        size = os.fstat(source.fileno()).st_size
+        if not size:
+            raise ValueError
+        start, end, status = video_range(request, headers, size)
+        if request.method == 'HEAD':
+            return web.Response(status=status, headers=headers)
+        source.seek(start)
+        remaining = end - start + 1
+        response = web.StreamResponse(status=status, headers=headers)
+        await response.prepare(request)
+        try:
+            while remaining:
+                data = await asyncio.to_thread(source.read, min(256 * 1024, remaining))
+                if not data:
+                    response.force_close()
+                    break
+                await response.write(data)
+                remaining -= len(data)
+            await response.write_eof()
+        except OSError:
+            response.force_close()
+        return response
+
+
+async def send_file(request, file_id, headers, check_file, *, inline=False):
+    bot = request.app['contest_bot']
     reference = storage_reference(file_id)
     if reference:
         try:
-            return await request.app['media_preview'].stream(request, reference=reference, download_headers=headers)
+            return await request.app['media_preview'].stream(request, reference=reference, download_headers=headers,
+                                                             verify=check_file if inline else None)
         except (ValueError, web.HTTPNotFound, OSError):
             pass
     try:
         file = await bot.get_file(file_id)
         path = Path(file.file_path)
+        if inline:
+            headers['Content-Type'] = video_mime(path)
         if path.is_absolute():
             if settings.BOT_API_BASE != 'http://127.0.0.1:8081':
                 raise ValueError
@@ -105,12 +159,24 @@ async def download(request):
             if not path.is_relative_to(root) or not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
                 raise ValueError
             check_file()
+            if inline and os.name == 'nt':
+                return await local_stream(request, path, headers)
             return web.FileResponse(path, headers=headers)
         if not 0 < (file.file_size or 0) <= 20 * 1024 * 1024 or '..' in path.parts:
             raise ValueError
+        if inline:
+            size = file.file_size
+            start, end, status = video_range(request, headers, size)
+            if request.method == 'HEAD':
+                return web.Response(status=status, headers=headers)
         async with request.app['tma_small_files']:
             result = await bot.download_file(file.file_path, timeout=60)
             check_file()
+            if inline:
+                data = result.getvalue()
+                if len(data) != size:
+                    raise ValueError
+                return web.Response(body=data[start:end+1], status=status, headers=headers)
             return web.Response(body=result.getvalue(), headers=headers)
     except web.HTTPException:
         raise

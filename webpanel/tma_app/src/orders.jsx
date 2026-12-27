@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
+import { OpenPlayer } from './playerModel'
 import { api } from './api'
 import { ErrorBox, Spinner } from './ui'
 
@@ -72,6 +73,7 @@ export function Download({ id, number, choice }) {
 }
 
 function Order({ item, onOpen }) {
+  const openPlayer = useContext(OpenPlayer)
   return <div className="space-y-2 break-words">
     <p className="font-bold">{item.title}{item.quality && item.year ? ' (' + item.year + ')' : ''}</p>
     {target(item) && <p className="text-xs text-white/65">{target(item)}</p>}
@@ -80,7 +82,10 @@ function Order({ item, onOpen }) {
       published: 'Добавлено в каталог', review: 'Публикация ждёт проверки администратора',
       private: 'Личная выгрузка · автопубликация выключена',
     }[item.publication]}</p>}
-    {item.status === 'ready' && <Download id={item.id} />}
+    {item.status === 'ready' && <div className="kt-file-actions">
+      <button className="kt-watch" onClick={() => openPlayer({ job: item })}>▶ Смотреть</button>
+      <Download id={item.id} />
+    </div>}
     {item.movie_number && onOpen && <button className={BUTTON} onClick={() => onOpen(item.movie_number)}>Открыть карточку</button>}
   </div>
 }

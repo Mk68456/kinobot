@@ -179,6 +179,13 @@ def job_item(job):
                                (job['draft_id'],)).fetchone()
         if row and age_access.allowed(job['user_id'], {'age_rating': row[1]}):
             item.update(publication='published', movie_number=row[0])
+            selection = database.execute("""SELECT s.id,COALESCE(v.id,0) FROM MovieSubcategories s
+                JOIN MovieCategories c ON c.id=s.category_id
+                LEFT JOIN EpisodeVariants v ON v.episode_id=s.id AND v.file_id=?
+                WHERE c.movie_number=? AND (s.file_id=? OR v.id IS NOT NULL) LIMIT 1""",
+                                         (job['file_id'], row[0], job['file_id'])).fetchone()
+            if selection:
+                item['play_choice'] = dict(entry=selection[0], variant=selection[1])
         elif row is None:
             item['publication'] = 'review' if provider_catalog.policy()[0] else 'private'
     return item
