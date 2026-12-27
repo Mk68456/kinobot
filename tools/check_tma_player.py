@@ -27,7 +27,7 @@ async def run(folder):
     samples = os.environ.get('PLAYER_SAMPLES')
     fallback = '--compatible' in sys.argv
     if fallback:
-        subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=480x270:rate=12',
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=480x270:rate=16',
                         '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '60', '-c:a', 'pcm_s16le',
                         '-c:v', 'ffv1', '-pix_fmt', 'yuv420p', str(media / 'unplayable.mkv')], check=True)
     elif samples:
@@ -68,15 +68,34 @@ async def run(folder):
                 async def close(self):
                     self.file.close()
 
-            async def storage_source(reference):
-                path = Path((await get_file(reference['file'])).file_path)
-                doc = SimpleNamespace(size=path.stat().st_size, mime_type='application/octet-stream')
-                return SimpleNamespace(iter_download=Blocks), SimpleNamespace(
-                    document=doc, media=path, file=SimpleNamespace(name=path.name))
+            # Run the real channel reader. Replace only the Telegram transport, never its credentials.
+            from aiogram.utils.exceptions import FileIsTooBig
+            from database.connection import database
+            channel = -1001234567890
+            files = {}
+            for path in media.glob('*.mp4'):
+                pad = 22 * 1024**2 - path.stat().st_size
+                if pad >= 8:
+                    with path.open('ab') as handle:
+                        handle.write(pad.to_bytes(4, 'big') + b'free')
+                        handle.truncate(22 * 1024**2)
 
-            test.bot.get_file = AsyncMock(side_effect=AssertionError('Unexpected getFile fallback'))
-            test.stack.enter_context(patch.object(tma_download, 'storage_reference', lambda key: {'file': key}))
-            test.stack.enter_context(patch.object(test.runner.app['media_preview'], 'storage_source', storage_source))
+            async def get_messages(peer, ids):
+                assert peer.channel_id == 1234567890
+                path = Path((await get_file(files[ids])).file_path)
+                doc = SimpleNamespace(size=path.stat().st_size, mime_type='application/octet-stream')
+                assert doc.size > 20 * 1024**2
+                return SimpleNamespace(id=ids, chat_id=channel, document=doc, media=path,
+                                       file=SimpleNamespace(name=path.name))
+
+            test.bot.get_file = AsyncMock(side_effect=FileIsTooBig('File is too big'))
+            test.stack.enter_context(patch.dict(os.environ, {
+                'TELEGRAM_API_ID': '12345', 'TELEGRAM_API_HASH': 'a' * 32,
+                'STORAGE_PREVIEW_SESSION': str(folder / 'absent.session')}))
+            transport = SimpleNamespace(iter_download=Blocks, get_messages=get_messages, connect=AsyncMock(),
+                                        sign_in=AsyncMock(return_value=SimpleNamespace(id=123456, bot=True)),
+                                        is_connected=lambda: True, disconnect=AsyncMock())
+            test.stack.enter_context(patch('telethon.TelegramClient', return_value=transport))
         number = add_new_movie('Полярная ночь', content_type='series')
         test._rate(number, '16+')
         season = categories.add_movie_category(number, 'Сезон 1', season_number=1)
@@ -90,6 +109,15 @@ async def run(folder):
         film = add_new_movie('Дальний берег', movie_file='0-main', movie_file_type='video',
                              card_description='Экспедиция возвращается на полярную станцию.')
         test._rate(film, '12+')
+        if '--storage' in sys.argv:
+            ids = ['0-main'] + [f'{i}-{voice}-{quality}' for i in range(4)
+                                for voice, quality in [('HD Rezka', '1080p'), ('HD Rezka', '720p'), ('ЗаКАДРОМ', '720p')]]
+            files.update(enumerate(ids, start=1))
+            for message_id, key in files.items():
+                database.execute("""INSERT INTO TelegramStorageFiles
+                    (file_id,file_type,storage_chat_id,storage_message_id,status) VALUES (?,'video',?,?,'ready')""",
+                                 (key, channel, message_id))
+            database.commit()
         statuses = []
         send_file = tma_download.send_file
 
@@ -101,7 +129,8 @@ async def run(folder):
             statuses.append(response)
             return response
 
-        with patch.object(settings, 'DATA_DIR', folder), patch.object(settings, 'BOT_API_BASE', 'http://127.0.0.1:8081'), \
+        base = 'https://api.telegram.org' if '--storage' in sys.argv else 'http://127.0.0.1:8081'
+        with patch.object(settings, 'DATA_DIR', folder), patch.object(settings, 'BOT_API_BASE', base), \
                 patch.object(tma_download, 'send_file', observe_stream):
             process = await asyncio.create_subprocess_exec(
                 'node', str(Path(__file__).with_suffix('.cjs')), *sys.argv[1:], stdin=asyncio.subprocess.PIPE)
@@ -112,7 +141,8 @@ async def run(folder):
                 raise RuntimeError('Missing partial video response')
             if '--storage' in sys.argv:
                 test.bot.get_file.assert_not_awaited()
-                print('Storage fixture: no getFile calls')
+                transport.sign_in.assert_awaited_once_with(bot_token=test.token)
+                print('Storage >20 MiB: one bot login, no user session, no getFile calls')
             print('Server: HTTP 206 confirmed')
     finally:
         await test.asyncTearDown()

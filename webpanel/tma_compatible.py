@@ -34,10 +34,16 @@ async def source(app, session):
     bridge['tma_reader_cache'] = {}
     for name in ('contest_bot', 'media_preview', 'tma_small_files'):
         bridge[name] = app[name]
+    source_error = None
 
     async def read(request):
-        session.verify()
-        return await tma_download.send_file(request, session.file_id, dict(HEADERS), session.verify, inline=True)
+        nonlocal source_error
+        try:
+            session.verify()
+            return await tma_download.send_file(request, session.file_id, dict(HEADERS), session.verify, inline=True)
+        except web.HTTPException as error:
+            source_error = error
+            return web.Response(status=error.status)
 
     path = '/' + secrets.token_urlsafe(24)
     bridge.router.add_get(path, read)
@@ -47,6 +53,10 @@ async def source(app, session):
         site = web.TCPSite(runner, '127.0.0.1', 0, shutdown_timeout=1)
         await site.start()
         yield f'http://127.0.0.1:{runner.addresses[0][1]}{path}'
+    except (ValueError, TimeoutError):
+        if source_error is not None:
+            raise source_error from None
+        raise
     finally:
         await runner.cleanup()
 

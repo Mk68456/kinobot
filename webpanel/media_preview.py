@@ -12,6 +12,7 @@ from data import settings
 from database.connection import database
 from services.storage_backup import storage_reference
 from webpanel import repository
+from webpanel.storage_reader import BotStorageReader, StorageProblem
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +46,15 @@ def connection_settings():
 class PreviewStream:
     def __init__(self):
         self.client = None
+        self.bot_reader = BotStorageReader()
         self.lock = asyncio.Lock()
+        self.connections = asyncio.Semaphore(12)
         self.slots = asyncio.Semaphore(2)
+
+    @property
+    def configured(self):
+        api_id, api_hash, session = connection_settings()
+        return self.bot_reader.configured or bool(api_id.isdecimal() and api_hash and session.is_file())
 
     async def connected(self):
         async with self.lock:
@@ -72,6 +80,7 @@ class PreviewStream:
             return client
 
     async def close(self):
+        await self.bot_reader.close()
         if self.client:
             await self.client.disconnect()
             self.client = None
@@ -91,21 +100,78 @@ class PreviewStream:
         return await self.storage_source(reference)
 
     async def storage_source(self, reference):
-        client = await self.connected()
-        message = await client.get_messages(reference['chat_id'], ids=reference['message_id'])
-        if not message or not message.document:
-            raise ValueError('Видео не найдено в Storage либо аккаунт просмотра не имеет доступа.')
-        return client, message
+        # Preserve a configured preview account. A bot reader needs no user session at all.
+        if self.bot_reader.configured and not connection_settings()[2].is_file():
+            return await self.bot_reader.source(reference)
+        try:
+            client = await self.connected()
+            message = await client.get_messages(reference['chat_id'], ids=reference['message_id'])
+            if not message or not message.document:
+                raise StorageProblem('missing')
+            return client, message
+        except Exception as error:
+            if not self.bot_reader.configured:
+                if isinstance(error, StorageProblem):
+                    raise
+                raise StorageProblem('login' if self.configured else 'setup') from None
+            logger.warning('Storage account failed (%s), trying main bot MTProto', type(error).__name__)
+            return await self.bot_reader.source(reference)
+
+    async def check_read(self, chat_id):
+        """Admin diagnostic. Read one block, never send a Telegram message or change the catalogue."""
+        row = database.execute("""SELECT storage_message_id FROM TelegramStorageFiles
+            WHERE status='ready' AND storage_chat_id=? AND storage_message_id>0
+            ORDER BY storage_message_id DESC LIMIT 1""", (chat_id,)).fetchone()
+        if not row:
+            return 'В этом канале ещё нет сохранённых файлов для проверки плеера.'
+        try:
+            async with asyncio.timeout(30), self.slots:
+                client, message = await self.storage_source({'chat_id': chat_id, 'message_id': row[0]})
+                stream = client.iter_download(message.media, offset=0, request_size=4096)
+                try:
+                    if not await anext(aiter(stream), None):
+                        raise StorageProblem('read')
+                finally:
+                    await stream.close()
+            return 'Плеер получил данные видео из Storage.'
+        except StorageProblem as error:
+            return str(error)
+        except Exception as error:
+            logger.warning('Storage test failed (%s)', type(error).__name__)
+            return str(StorageProblem('read'))
 
     async def handle(self, request):
         return await self.stream(request, request.match_info['id'], request['admin_id'])
 
-    async def stream(self, request, asset_id=None, admin_id=None, download_headers=None, *, reference=None, verify=None):
+    async def _blocks(self, stream):
+        # A paused player can leave a TCP write pending. It must not occupy a Telegram read slot.
+        iterator = aiter(stream)
+        while True:
+            async with self.slots:
+                block = await anext(iterator, None)
+            if block is None:
+                return
+            yield block
+
+    async def _resolve(self, request, reference, asset_id, admin_id):
         async with self.slots:
             if reference is not None:
-                client, message = await self.storage_source(reference)
+                # The private FFmpeg bridge reads several ranges for one probe/segment.
+                # Resolve the reference once per bridge, never across different grants.
+                cache = request.app.get('tma_reader_cache')
+                if cache is not None and cache.get('reference') == reference:
+                    client, message = cache['source']
+                else:
+                    client, message = await self.storage_source(reference)
+                    if cache is not None:
+                        cache.update(reference=reference, source=(client, message))
             else:
                 client, message = await self.source(asset_id, admin_id)
+            return client, message
+
+    async def stream(self, request, asset_id=None, admin_id=None, download_headers=None, *, reference=None, verify=None):
+        async with self.connections:
+            client, message = await self._resolve(request, reference, asset_id, admin_id)
             if verify:
                 verify()
             size = message.document.size
@@ -136,7 +202,7 @@ class PreviewStream:
             remaining = end-start+1
             response = None
             try:
-                async for chunk in stream:
+                async for chunk in self._blocks(stream):
                     if skip >= len(chunk):
                         skip -= len(chunk)
                         continue
@@ -166,7 +232,7 @@ class PreviewStream:
                 raise
             except Exception as error:
                 if response is None:
-                    raise ValueError('Не удалось получить первые байты видео из Storage.') from error
+                    raise StorageProblem('read') from error
                 response.force_close()
                 logger.warning('Preview stream interrupted (%s)', type(error).__name__)
             finally:

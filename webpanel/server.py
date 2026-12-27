@@ -171,9 +171,7 @@ async def get_upload(request):
 
 async def preview_upload(request):
     result = repository.asset_preview(request.match_info['id'], request['admin_id'])
-    from webpanel.media_preview import connection_settings
-    api_id, api_hash, session = connection_settings()
-    result['player_configured'] = bool(api_id.isdecimal() and api_hash and session.is_file())
+    result['player_configured'] = request.app['media_preview'].configured
     return web.json_response(result)
 
 
@@ -513,7 +511,9 @@ async def storage_action(request):
         member = await request.app['uploads'].bot.get_chat_member(current['chat_id'], me.id)
         if member.status not in ('administrator', 'creator') or not getattr(member, 'can_post_messages', False):
             raise ValueError('У бота нет права публикации в Storage-канале.')
-        return web.json_response({**storage_backup.status(), 'checked': True, 'title': chat.title})
+        playback = await request.app['media_preview'].check_read(current['chat_id'])
+        return web.json_response({**storage_backup.status(), 'checked': True, 'title': chat.title,
+                                  'playback': playback})
     raise ValueError('Неизвестное действие резервирования.')
 
 
@@ -750,6 +750,13 @@ def create_app(bot, config=settings):
         from webpanel import tma_api
 
         tma_api.configure(app, bot, config, url)
+        preview = app['media_preview']
+        preview.bot_reader.token = app['tma_token']
+        if preview.bot_reader.configured:
+            logger.info('Storage MTProto: main bot reader configured, connection on demand')
+        elif not preview.configured and config.BOT_API_BASE == 'https://api.telegram.org':
+            logger.warning('Storage MTProto: set TELEGRAM_API_ID and TELEGRAM_API_HASH in the main bot slot '
+                           'to play large files from Storage')
 
     async def lifecycle(app):
         app["uploads"].start()

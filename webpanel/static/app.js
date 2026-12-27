@@ -696,7 +696,7 @@ async function loadStorage(){
   const labels={ready:'Защищён',pending:'В очереди',error:'Ошибка'};
   $('storage-recent').innerHTML=data.recent.length?data.recent.map(item=>`<p><strong>${esc(item.file_type==='video'?'Видео':'Документ')} · …${esc(item.file_id)}</strong><span class="state ${item.status==='ready'?'ready':item.status==='error'?'error':''}">${esc(labels[item.status]||item.status)}</span>${item.error?`<small>${esc(item.error)}</small>`:''}</p>`).join(''):'<p class="muted">Файлы появятся после подключения и сканирования каталога.</p>';
 }
-async function storageAction(action){$('storage-feedback').textContent='Выполняется…';const data=await api('/api/storage',{method:'POST',json:{action}});$('storage-feedback').textContent=action==='check'?'Канал доступен, права бота проверены.':action==='scan'?`Сканирование завершено. Новых файлов: ${data.added||0}.`:'Настройка сохранена.';await loadStorage();}
+async function storageAction(action){$('storage-feedback').textContent='Выполняется…';const data=await api('/api/storage',{method:'POST',json:{action}});$('storage-feedback').textContent=action==='check'?`Канал доступен, права бота проверены. ${data.playback||''}`:action==='scan'?`Сканирование завершено. Новых файлов: ${data.added||0}.`:'Настройка сохранена.';await loadStorage();}
 $('storage-refresh').onclick=action(loadStorage);
 $('storage-check').onclick=action(()=>storageAction('check'));
 $('storage-scan').onclick=action(()=>storageAction('scan'));
@@ -755,7 +755,7 @@ async function openFilePreview(assetId){
     video.src=`/api/uploads/${encodeURIComponent(assetId)}/stream`;
     video.onerror=async()=>{try{const detail=await api(`/api/uploads/${encodeURIComponent(assetId)}/stream-status`);status.textContent=detail.error;}catch{status.textContent='Не удалось прочитать видео. Проверьте сессию просмотра и журнал сервера.';}};
     dialog.querySelector('[data-player]').append(video);
-  }else status.textContent='Плеер ещё не подключён: требуется Telegram-сессия аккаунта с доступом к Storage. После настройки видео будет воспроизводиться здесь с перемоткой.';
+  }else status.textContent='Плееру нужен доступ к Storage. В основном слоте задайте TELEGRAM_API_ID и TELEGRAM_API_HASH и проверьте канал в разделе «Резервирование».';
   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>{const video=dialog.querySelector('video');if(video){video.pause();video.removeAttribute('src');video.load();}dialog.remove();});
   document.body.append(dialog);dialog.showModal();

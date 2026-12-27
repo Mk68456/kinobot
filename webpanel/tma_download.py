@@ -8,11 +8,13 @@ import secrets
 import time
 
 from aiohttp import web
+from aiogram.utils.exceptions import FileIsTooBig
 
 from data import settings
 from database.connection import database
 from services.storage_backup import storage_reference
 from webpanel import tma_api, tma_orders, tma_variants
+from webpanel.storage_reader import StorageProblem
 
 TTL = 600
 logger = logging.getLogger(__name__)
@@ -142,6 +144,7 @@ async def local_stream(request, path, headers):
 async def send_file(request, file_id, headers, check_file, *, inline=False):
     bot = request.app['contest_bot']
     reference = storage_reference(file_id)
+    problem = 'missing'
     if reference:
         try:
             return await request.app['media_preview'].stream(request, reference=reference, download_headers=headers,
@@ -152,7 +155,8 @@ async def send_file(request, file_id, headers, check_file, *, inline=False):
             raise
         except Exception as error:
             # Only pre-header failures reach us. RPC/session errors should also try the bot's own copy.
-            logger.warning('Storage read failed (%s), trying Bot API', type(error).__name__)
+            problem = error.code if isinstance(error, StorageProblem) else 'read'
+            logger.warning('Storage read failed (%s, %s), trying Bot API', problem, type(error).__name__)
     try:
         cache = request.app.get('tma_reader_cache')
         file = cache.get('file') if cache is not None else None
@@ -174,7 +178,9 @@ async def send_file(request, file_id, headers, check_file, *, inline=False):
             if inline and os.name == 'nt':
                 return await local_stream(request, path, headers)
             return web.FileResponse(path, headers=headers)
-        if not 0 < (file.file_size or 0) <= 20 * 1024 * 1024 or '..' in path.parts:
+        if (file.file_size or 0) > 20 * 1024 * 1024:
+            raise FileIsTooBig('File is too big')
+        if (file.file_size or 0) <= 0 or '..' in path.parts:
             raise ValueError
         if inline:
             size = file.file_size
@@ -194,6 +200,15 @@ async def send_file(request, file_id, headers, check_file, *, inline=False):
                     cache['bytes'] = data
                 return web.Response(body=data[start:end+1], status=status, headers=headers)
             return web.Response(body=data, headers=headers)
+    except FileIsTooBig:
+        logger.warning('TMA large file unavailable: storage=%s, cloud getFile limit reached', problem)
+        if problem in ('setup', 'login', 'library'):
+            reason = 'Плеер не подключён к хранилищу больших видео. Сообщите администратору.'
+        elif problem in ('channel', 'missing'):
+            reason = 'Файл недоступен в хранилище. Сообщите администратору.'
+        else:
+            reason = 'Хранилище временно недоступно. Повторите попытку позже.'
+        raise web.HTTPServiceUnavailable(reason=reason) from None
     except web.HTTPException:
         raise
     except Exception as error:
