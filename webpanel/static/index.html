@@ -5,7 +5,7 @@
   <title>KinoTime — загрузка каталога</title>
   <meta name="description" content="Панель администратора KinoTime: загрузка фильмов и сезонов в Telegram.">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=upload-preview-20261026"><script src="/static/app.js?v=storage-read-20261227" defer></script><script src="/static/contests.js?v=contests-1" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=upload-preview-20261026"><script src="/static/app.js?v=delivery-1" defer></script><script src="/static/contests.js?v=contests-1" defer></script>
 </head>
 <body>
   <div id="login" class="login-screen">
@@ -108,7 +108,19 @@
 <h3>Серии, качества и озвучки</h3><div id="project-details"></div><p class="muted">После перезапуска проекты остаются на паузе. Готовые файлы сохраняются. Перед отправкой оформите карточки в WEB; Windows должна оставаться разблокированной.</p>
 </div><div class="panel launcher-panel"><h2>Последние команды выбранного компьютера</h2><div id="remote-history"></div></div>
       </section>
-      <section id="tab-storage" class="tab" hidden><div class="page-heading"><div><p class="eyebrow">ЗАЩИТА КАТАЛОГА</p><h1>Резервирование в Telegram</h1><p class="muted">Файлы копируются в закрытый канал и сохраняются там независимо от бота.</p></div><button id="storage-refresh" class="secondary">Обновить</button></div><div class="panel storage-summary"><div id="storage-config" class="empty">Проверяю подключение…</div><div class="storage-counts"><div><strong id="storage-ready">0</strong><span>защищено</span></div><div><strong id="storage-pending">0</strong><span>в очереди</span></div><div><strong id="storage-errors">0</strong><span>ошибок</span></div><div><strong id="storage-total">0</strong><span>всего</span></div></div><div class="batch-toolbar"><button id="storage-check" class="secondary">Проверить канал</button><button id="storage-scan" class="primary">Найти файлы каталога</button><button id="storage-retry" class="secondary">Повторить ошибки</button><button id="storage-toggle" class="secondary">Приостановить</button></div><p id="storage-feedback" role="status"></p></div><div class="panel storage-guide"><h2>Первое подключение</h2><ol><li>Создайте закрытый канал KinoTime Storage.</li><li>Добавьте бота администратором с правом публикации.</li><li>Отправьте боту <code>/storage</code> и перешлите сообщение из канала.</li></ol><h2>Последние операции</h2><div id="storage-recent" class="storage-recent"></div></div></section>
+      <section id="tab-storage" class="tab" hidden><div class="page-heading"><div><p class="eyebrow">ЗАЩИТА КАТАЛОГА</p><h1>Резервирование в Telegram</h1><p class="muted">Файлы копируются в закрытый канал и сохраняются там независимо от бота.</p></div><button id="storage-refresh" class="secondary">Обновить</button></div><div class="panel storage-summary"><div id="storage-config" class="empty">Проверяю подключение…</div><div class="storage-counts"><div><strong id="storage-ready">0</strong><span>защищено</span></div><div><strong id="storage-pending">0</strong><span>в очереди</span></div><div><strong id="storage-errors">0</strong><span>ошибок</span></div><div><strong id="storage-total">0</strong><span>всего</span></div></div><div class="batch-toolbar"><button id="storage-check" class="secondary">Проверить канал</button><button id="storage-scan" class="primary">Найти файлы каталога</button><button id="storage-retry" class="secondary">Повторить ошибки</button><button id="storage-toggle" class="secondary">Приостановить</button></div><p id="storage-feedback" role="status"></p></div>
+        <div class="panel storage-summary">
+          <h2>Проверка плеера без Storage</h2>
+          <p class="muted">Проверить первые байты видео из сообщения, которое бот получил при выгрузке.</p>
+          <div class="batch-toolbar">
+            <label>Номер карточки <input type="number" inputmode="numeric" id="delivery-number" min="1" step="1" required></label>
+            <button type="button" id="delivery-find" class="secondary">Найти варианты</button>
+          </div>
+          <select id="delivery-options" aria-label="Серия, озвучка и качество" hidden></select>
+          <button type="button" id="delivery-check" class="primary" hidden>Проверить видео</button>
+          <p id="delivery-feedback" role="status"></p>
+        </div>
+        <div class="panel storage-guide"><h2>Первое подключение</h2><ol><li>Создайте закрытый канал KinoTime Storage.</li><li>Добавьте бота администратором с правом публикации.</li><li>Отправьте боту <code>/storage</code> и перешлите сообщение из канала.</li></ol><h2>Последние операции</h2><div id="storage-recent" class="storage-recent"></div></div></section>
       <section id="tab-guide" class="tab" hidden><div class="page-heading"><div><p class="eyebrow">ПАМЯТКА АДМИНИСТРАТОРУ</p><h1>От файлов до готового сезона</h1></div></div><div class="guide-grid">
         <article class="panel"><span class="step">01</span><h2>С компьютера</h2><p>Создайте черновик, укажите сериал и сезон. Выберите файлы: они последовательно загрузятся на сервер, затем в Telegram. Дождитесь статуса «Готов».</p><p>При обрыве соединения выберите те же файлы повторно — панель продолжит незавершённую загрузку. Не закрывайте вкладку, пока идёт передача с компьютера.</p></article>
         <article class="panel"><span class="step">02</span><h2>Из Telegram · до 4 ГБ</h2><p>В личном чате с этим ботом отправьте <code>/webfiles</code>. Загрузите или перешлите файлы с Premium-аккаунта, затем отправьте <code>/done</code>.</p><p>Откройте «Из Telegram», отметьте нужные файлы и добавьте их в черновик. Повторная загрузка на сервер не нужна.</p></article>

@@ -1,4 +1,4 @@
-"""Run from the bot root via python -m tools.check_tma_player [--webkit] [--compatible] [--storage].
+"""Run via python -m tools.check_tma_player [--webkit] [--compatible] [--storage | --delivery].
 
 Use an isolated in-memory catalogue and a real loopback TMA server. Telegram, Storage
 and TMDB are never contacted. Requires ffmpeg (libx264), Node and playwright-core.
@@ -26,6 +26,8 @@ async def run(folder):
     media.mkdir()
     samples = os.environ.get('PLAYER_SAMPLES')
     fallback = '--compatible' in sys.argv
+    delivery = '--delivery' in sys.argv
+    remote = delivery or '--storage' in sys.argv
     if fallback:
         subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=480x270:rate=16',
                         '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '60', '-c:a', 'pcm_s16le',
@@ -48,7 +50,7 @@ async def run(folder):
     await test.asyncSetUp()
     try:
         test.bot.get_file = get_file
-        if '--storage' in sys.argv:
+        if remote:
             class Blocks:
                 def __init__(self, path, offset, request_size):
                     assert offset % request_size == 0
@@ -68,9 +70,10 @@ async def run(folder):
                 async def close(self):
                     self.file.close()
 
-            # Run the real channel reader. Replace only the Telegram transport, never its credentials.
+            # Run the real reader. Replace only the Telegram transport, never its credentials.
             from aiogram.utils.exceptions import FileIsTooBig
             from database.connection import database
+            from telethon import types, errors
             channel = -1001234567890
             files = {}
             for path in media.glob('*.mp4'):
@@ -81,10 +84,16 @@ async def run(folder):
                         handle.truncate(22 * 1024**2)
 
             async def get_messages(peer, ids):
-                assert peer.channel_id == 1234567890
                 path = Path((await get_file(files[ids])).file_path)
                 doc = SimpleNamespace(size=path.stat().st_size, mime_type='application/octet-stream')
                 assert doc.size > 20 * 1024**2
+                if delivery:
+                    if peer is not None:
+                        raise errors.ChannelInvalidError(None)
+                    return SimpleNamespace(id=ids, is_private=True, out=False, chat_id=99, sender_id=99,
+                                           message=f'KTFILE:{ids:032x}', document=doc, media=path,
+                                           file=SimpleNamespace(name=path.name))
+                assert peer.channel_id == 1234567890 and peer.access_hash == 42
                 return SimpleNamespace(id=ids, chat_id=channel, document=doc, media=path,
                                        file=SimpleNamespace(name=path.name))
 
@@ -93,6 +102,7 @@ async def run(folder):
                 'TELEGRAM_API_ID': '12345', 'TELEGRAM_API_HASH': 'a' * 32,
                 'STORAGE_PREVIEW_SESSION': str(folder / 'absent.session')}))
             transport = SimpleNamespace(iter_download=Blocks, get_messages=get_messages, connect=AsyncMock(),
+                                        get_input_entity=AsyncMock(return_value=types.InputPeerChannel(1234567890, 42)),
                                         sign_in=AsyncMock(return_value=SimpleNamespace(id=123456, bot=True)),
                                         is_connected=lambda: True, disconnect=AsyncMock())
             test.stack.enter_context(patch('telethon.TelegramClient', return_value=transport))
@@ -109,11 +119,17 @@ async def run(folder):
         film = add_new_movie('Дальний берег', movie_file='0-main', movie_file_type='video',
                              card_description='Экспедиция возвращается на полярную станцию.')
         test._rate(film, '12+')
-        if '--storage' in sys.argv:
+        if remote:
             ids = ['0-main'] + [f'{i}-{voice}-{quality}' for i in range(4)
                                 for voice, quality in [('HD Rezka', '1080p'), ('HD Rezka', '720p'), ('ЗаКАДРОМ', '720p')]]
             files.update(enumerate(ids, start=1))
             for message_id, key in files.items():
+                if delivery:
+                    size = (await get_file(key)).file_size
+                    database.execute("""INSERT INTO WebAssets
+                        (id,admin_id,source,filename,file_id,file_type,size,received,status,source_chat_id,source_message_id)
+                        VALUES (?,99,'desktop','sample.mp4',?,'video',?,?,'ready',99,?)""",
+                                     (f'{message_id:032x}', key, size, size, message_id))
                 database.execute("""INSERT INTO TelegramStorageFiles
                     (file_id,file_type,storage_chat_id,storage_message_id,status) VALUES (?,'video',?,?,'ready')""",
                                  (key, channel, message_id))
@@ -129,7 +145,7 @@ async def run(folder):
             statuses.append(response)
             return response
 
-        base = 'https://api.telegram.org' if '--storage' in sys.argv else 'http://127.0.0.1:8081'
+        base = 'https://api.telegram.org' if remote else 'http://127.0.0.1:8081'
         with patch.object(settings, 'DATA_DIR', folder), patch.object(settings, 'BOT_API_BASE', base), \
                 patch.object(tma_download, 'send_file', observe_stream):
             process = await asyncio.create_subprocess_exec(
@@ -139,10 +155,14 @@ async def run(folder):
                 raise RuntimeError('Player browser test failed')
             if not any(response.status == 206 for response in statuses):
                 raise RuntimeError('Missing partial video response')
-            if '--storage' in sys.argv:
+            if remote:
                 test.bot.get_file.assert_not_awaited()
                 transport.sign_in.assert_awaited_once_with(bot_token=test.token)
-                print('Storage >20 MiB: one bot login, no user session, no getFile calls')
+                if delivery:
+                    transport.get_input_entity.assert_not_awaited()
+                    print('Delivery >20 MiB: one bot login, no Storage, user session or getFile calls')
+                else:
+                    print('Storage >20 MiB: one bot login, no user session, no getFile calls')
             print('Server: HTTP 206 confirmed')
     finally:
         await test.asyncTearDown()

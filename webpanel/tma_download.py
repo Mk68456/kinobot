@@ -14,7 +14,7 @@ from data import settings
 from database.connection import database
 from services.storage_backup import storage_reference
 from webpanel import tma_api, tma_orders, tma_variants
-from webpanel.storage_reader import StorageProblem
+from webpanel.storage_reader import StorageProblem, delivery_reference
 
 TTL = 600
 logger = logging.getLogger(__name__)
@@ -143,8 +143,21 @@ async def local_stream(request, path, headers):
 
 async def send_file(request, file_id, headers, check_file, *, inline=False):
     bot = request.app['contest_bot']
+    # Keep downloads on their existing route. Both the native player and FFmpeg use inline.
+    delivery = delivery_reference(file_id) if inline else None
+    delivery_error = None
+    if delivery:
+        try:
+            return await request.app['media_preview'].stream(
+                request, reference=delivery, download_headers=headers, verify=check_file)
+        except web.HTTPException:
+            # A revoked grant must never be retried against a different source.
+            raise
+        except Exception as error:
+            delivery_error = error.code if isinstance(error, StorageProblem) else 'read'
+            logger.warning('TMA delivery failed (%s, %s), trying Storage', delivery_error, type(error).__name__)
     reference = storage_reference(file_id)
-    problem = 'missing'
+    problem = delivery_error or 'missing'
     if reference:
         try:
             return await request.app['media_preview'].stream(request, reference=reference, download_headers=headers,
@@ -201,9 +214,14 @@ async def send_file(request, file_id, headers, check_file, *, inline=False):
                 return web.Response(body=data[start:end+1], status=status, headers=headers)
             return web.Response(body=data, headers=headers)
     except FileIsTooBig:
-        logger.warning('TMA large file unavailable: storage=%s, cloud getFile limit reached', problem)
+        logger.warning('TMA large file unavailable: delivery=%s, storage=%s, cloud getFile limit reached',
+                       delivery_error or ('unlinked' if inline else 'skipped'), problem if reference else 'missing')
         if problem in ('setup', 'login', 'library'):
             reason = 'Плеер не подключён к хранилищу больших видео. Сообщите администратору.'
+        elif inline and delivery_error in ('deleted', 'mismatch'):
+            reason = 'Исходное видео и резервная копия недоступны. Сообщите администратору.'
+        elif inline and not delivery:
+            reason = 'У этого варианта нет доступной исходной выгрузки. Сообщите администратору.'
         elif problem in ('channel', 'missing'):
             reason = 'Файл недоступен в хранилище. Сообщите администратору.'
         else:

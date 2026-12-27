@@ -698,6 +698,37 @@ async function loadStorage(){
 }
 async function storageAction(action){$('storage-feedback').textContent='Выполняется…';const data=await api('/api/storage',{method:'POST',json:{action}});$('storage-feedback').textContent=action==='check'?`Канал доступен, права бота проверены. ${data.playback||''}`:action==='scan'?`Сканирование завершено. Новых файлов: ${data.added||0}.`:'Настройка сохранена.';await loadStorage();}
 $('storage-refresh').onclick=action(loadStorage);
+const deliveryNumber=$('delivery-number'),deliveryOptions=$('delivery-options'),deliveryCheck=$('delivery-check');
+const deliveryFeedback=$('delivery-feedback');
+let deliveryVersion=0;
+function resetDelivery(){
+  deliveryVersion++;
+  deliveryOptions.replaceChildren();
+  deliveryOptions.hidden=deliveryCheck.hidden=true;
+  deliveryFeedback.textContent='';
+}
+deliveryNumber.oninput=resetDelivery;
+deliveryOptions.onchange=()=>{deliveryVersion++;deliveryFeedback.textContent='';};
+async function deliveryAction(check){
+  if(!deliveryNumber.reportValidity())return;
+  if(!check)resetDelivery();
+  const version=++deliveryVersion;
+  const json={action:check?'check_delivery':'delivery_options',number:Number(deliveryNumber.value)};
+  if(check)Object.assign(json,JSON.parse(deliveryOptions.value));
+  deliveryFeedback.textContent=check?'Проверяю чтение исходного видео…':'Ищу файлы…';
+  try{
+    const data=await api('/api/storage',{method:'POST',json});
+    if(version!==deliveryVersion)return;
+    if(check){deliveryFeedback.textContent=data.playback;return;}
+    for(const {entry,variant,label} of data.options){
+      deliveryOptions.add(new Option(label,JSON.stringify({entry,variant})));
+    }
+    deliveryOptions.hidden=deliveryCheck.hidden=!data.options.length;
+    deliveryFeedback.textContent=data.options.length?data.title:'В карточке нет опубликованных файлов.';
+  }catch(error){if(version===deliveryVersion)deliveryFeedback.textContent=error.message;}
+}
+$('delivery-find').onclick=action(()=>deliveryAction(false));
+deliveryCheck.onclick=action(()=>deliveryAction(true));
 $('storage-check').onclick=action(()=>storageAction('check'));
 $('storage-scan').onclick=action(()=>storageAction('scan'));
 $('storage-retry').onclick=action(()=>storageAction('retry'));

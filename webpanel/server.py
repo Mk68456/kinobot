@@ -493,6 +493,35 @@ async def storage_action(request):
     from services import storage_backup
     data = await body(request)
     action = data.get('action')
+    if action in ('delivery_options', 'check_delivery'):
+        from database import age_access
+        from webpanel import tma_api, tma_orders, tma_variants
+        admin = request['admin_id']
+        number = tma_orders.integer(data.get('number'), 2**63 - 1, 1)
+        if action == 'check_delivery':
+            entry = tma_orders.integer(data.get('entry'), 2**63 - 1)
+            variant = tma_orders.integer(data.get('variant'), 2**63 - 1)
+            file_id = tma_variants.resolve((number, entry, variant), admin)
+            result = await request.app['media_preview'].check_delivery(file_id)
+            return web.json_response({'playback': result})
+        info = tma_api._movie_info(number)
+        if not age_access.allowed(admin, info):
+            raise web.HTTPForbidden(reason='Проверьте возрастные настройки профиля.')
+        series = info['content_type'] == 'series'
+        options = []
+        if not series and info['movie_file']:
+            options.append(dict(entry=0, variant=0, label='Основной файл'))
+        episodes = {}
+        if series:
+            episodes = dict(database.execute("""SELECT s.id,c.name || ' · ' || s.name
+                FROM MovieCategories c JOIN MovieSubcategories s ON s.category_id=c.id
+                WHERE c.movie_number=?""", (number,)))
+        for entry, choices in tma_variants.choices(number, series).items():
+            for choice in choices:
+                parts = (episodes.get(entry), choice['voice'], choice['quality'])
+                label = ' · '.join(str(part) for part in parts if part) or f'Файл №{entry}'
+                options.append(dict(entry=entry, variant=choice['variant'], label=label))
+        return web.json_response({'title': info['movie_title'], 'options': options})
     if action == 'scan':
         added = storage_backup.discover()
         return web.json_response({**storage_backup.status(), 'added': added})

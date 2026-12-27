@@ -1,4 +1,4 @@
-"""Authenticated HTTP range streaming from a separately connected Telegram account."""
+"""Authenticated HTTP ranges from accepted Telegram uploads and Storage backups."""
 
 import asyncio
 import logging
@@ -12,7 +12,7 @@ from data import settings
 from database.connection import database
 from services.storage_backup import storage_reference
 from webpanel import repository
-from webpanel.storage_reader import BotStorageReader, StorageProblem
+from webpanel.storage_reader import BotStorageReader, Delivery, StorageProblem, delivery_reference
 
 logger = logging.getLogger(__name__)
 
@@ -124,20 +124,36 @@ class PreviewStream:
             ORDER BY storage_message_id DESC LIMIT 1""", (chat_id,)).fetchone()
         if not row:
             return 'В этом канале ещё нет сохранённых файлов для проверки плеера.'
+        return await self._check_block({'chat_id': chat_id, 'message_id': row[0]})
+
+    async def check_delivery(self, file_id):
+        reference = delivery_reference(file_id)
+        if not reference:
+            return str(StorageProblem('unlinked'))
+        return await self._check_block(reference)
+
+    async def _message(self, reference):
+        if isinstance(reference, Delivery):
+            return await self.bot_reader.delivery(reference)
+        return await self.storage_source(reference)
+
+    async def _check_block(self, reference):
         try:
             async with asyncio.timeout(30), self.slots:
-                client, message = await self.storage_source({'chat_id': chat_id, 'message_id': row[0]})
+                client, message = await self._message(reference)
                 stream = client.iter_download(message.media, offset=0, request_size=4096)
                 try:
                     if not await anext(aiter(stream), None):
                         raise StorageProblem('read')
                 finally:
                     await stream.close()
+            if isinstance(reference, Delivery):
+                return 'Плеер получил данные исходного видео без Storage.'
             return 'Плеер получил данные видео из Storage.'
         except StorageProblem as error:
             return str(error)
         except Exception as error:
-            logger.warning('Storage test failed (%s)', type(error).__name__)
+            logger.warning('Telegram video test failed (%s)', type(error).__name__)
             return str(StorageProblem('read'))
 
     async def handle(self, request):
@@ -162,7 +178,7 @@ class PreviewStream:
                 if cache is not None and cache.get('reference') == reference:
                     client, message = cache['source']
                 else:
-                    client, message = await self.storage_source(reference)
+                    client, message = await self._message(reference)
                     if cache is not None:
                         cache.update(reference=reference, source=(client, message))
             else:
