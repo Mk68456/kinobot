@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { api, openExternal } from './api'
-import { ProjectActions } from './orders'
+import { Download, ProjectActions } from './orders'
 import { Cover, ErrorBox, Grid, ScrollRail, Spinner } from './ui'
 
 function Action({ active, onClick, children, tone = 'neon' }) {
@@ -14,15 +14,74 @@ function Action({ active, onClick, children, tone = 'neon' }) {
   )
 }
 
-function Episode({ episode, onToggle, disabled }) {
-  return (
-    <button disabled={disabled} onClick={() => onToggle(episode)} className="flex w-full items-center justify-between gap-3 border-b border-edge/50 px-4 py-3 text-left">
-      <span className="line-clamp-1 text-sm">{episode.title}</span>
-      <span className={'shrink-0 text-lg ' + (episode.watched ? 'text-glow' : 'text-white/25')}>
+const fileKey = file => file.entry + '-' + file.variant
+const voiceLabel = file => file.voice || 'Основная озвучка'
+const qualityLabel = file => file.quality === 'source' ? 'Исходное качество' : file.quality || 'Исходный файл'
+
+function Choice({ selected, onClick, children }) {
+  return <button type="button" aria-pressed={selected} onClick={onClick}
+    className={'min-h-10 max-w-full break-words rounded-xl border px-3 py-2 text-sm font-semibold ' +
+      (selected ? 'border-neon bg-neon/25 text-white' : 'border-edge bg-ink text-white/75 hover:border-neon/60')}>
+    {selected && <span aria-hidden="true" className="mr-1.5 text-glow">✓</span>}{children}
+  </button>
+}
+
+function FilePicker({ number, files }) {
+  const [picked, setPicked] = useState('')
+  const selected = files.find(file => fileKey(file) === picked) || files[0]
+  if (!selected) return null
+  const voices = [...new Set(files.map(voiceLabel))]
+  const qualities = files.filter(file => voiceLabel(file) === voiceLabel(selected))
+  const chooseVoice = voice => {
+    const options = files.filter(file => voiceLabel(file) === voice)
+    setPicked(fileKey(options.find(file => file.quality === selected.quality) || options[0]))
+  }
+  return <div className="space-y-4 rounded-2xl border border-edge bg-panel p-3 sm:p-4">
+    <div role="group" aria-label="Выбор озвучки" className="flex flex-wrap gap-2">
+      {voices.map(voice => <Choice key={voice} selected={voice === voiceLabel(selected)}
+        onClick={() => chooseVoice(voice)}>{voice}</Choice>)}
+    </div>
+    <div className="space-y-2 border-t border-edge pt-3">
+      <h3 className="text-sm font-semibold">Качество</h3>
+      <div role="group" aria-label="Выбор качества" className="flex flex-wrap gap-2">
+        {qualities.map((file, index) => <Choice key={fileKey(file)} selected={file === selected}
+          onClick={() => setPicked(fileKey(file))}>
+          {qualityLabel(file)}{qualities.some(other => other !== file && qualityLabel(other) === qualityLabel(file))
+            ? ' · ' + (index + 1) : ''}
+        </Choice>)}
+      </div>
+    </div>
+    <Download key={fileKey(selected)} number={number} choice={selected} />
+  </div>
+}
+
+function FilmFiles({ card }) {
+  const files = card.groups.flatMap(group => group.episodes.flatMap(episode => episode.variants || []))
+  if (card.main_file) files.unshift({ entry: 0, variant: 0, voice: 'Основной файл', quality: '' })
+  if (!files.length) return null
+  return <section id="catalog-files" className="mx-4 mt-6 scroll-mt-16 space-y-3">
+    <h2 className="text-base font-bold">Озвучки</h2>
+    <FilePicker number={card.number} files={files} />
+  </section>
+}
+
+function Episode({ number, episode, onToggle, disabled }) {
+  const [open, setOpen] = useState(false)
+  const available = !!episode.variants?.length
+  return <div className="border-t border-edge/60">
+    <div className="flex items-center justify-between">
+      <button disabled={!available} aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex min-w-0 flex-1 items-center gap-2 px-4 py-3 text-left text-sm">
+        <span className="min-w-0 flex-1 break-words">{episode.title}</span>
+        {available && <span className="shrink-0 text-xs text-glow">Озвучки {open ? '▴' : '▾'}</span>}
+      </button>
+      <button disabled={disabled} aria-pressed={episode.watched} aria-label={'Просмотрено · ' + episode.title}
+        onClick={() => onToggle(episode)} className="size-12 shrink-0 text-lg">
         {episode.watched ? '✅' : '⬜'}
-      </span>
-    </button>
-  )
+      </button>
+    </div>
+    {open && available && <div className="p-2 pt-0"><FilePicker number={number} files={episode.variants} /></div>}
+  </div>
 }
 
 function ActorPortrait({ name, photo }) {
@@ -108,7 +167,7 @@ function BulkButton({ card, onBulk }) {
   )
 }
 
-export function ExternalProject({ selection, onClose, onActor, onBulk }) {
+export function ExternalProject({ selection, onClose, onActor, onBulk, onOpen }) {
   const [card, setCard] = useState(null)
   const [error, setError] = useState('')
   const [, kind, id] = selection.split(':')
@@ -143,7 +202,7 @@ export function ExternalProject({ selection, onClose, onActor, onBulk }) {
               {card.description && <p className="mt-2 text-sm text-white/75">{card.description}</p>}
             </div>
           </div>
-          <ProjectActions card={card} />
+          <ProjectActions card={card} onOpen={onOpen} />
           <BulkButton card={card} onBulk={onBulk} />
           <Cast cast={card.cast} onActor={onActor} />
         </>
@@ -270,7 +329,13 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
             </button>
           )}
 
-          {card.age_allowed && <ProjectActions card={card} />}
+          {card.age_allowed && <ProjectActions card={card} onOpen={next => {
+            if (next !== number) return onOpen(next)
+            save(async () => {
+              setCard(await api.movie(number))
+              requestAnimationFrame(() => document.getElementById('catalog-files')?.scrollIntoView({ block: 'start' }))
+            })
+          }} />}
           <BulkButton card={card} onBulk={onBulk} />
 
           {card.age_allowed && <Rating rating={card.rating} onSet={rate} busy={busy} />}
@@ -282,11 +347,10 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
             </p>
           )}
 
-          {card.groups.length > 0 && (
-            <section className="mt-6">
-              <h2 className="px-4 text-base font-bold">
-                {card.content_type === 'series' ? 'Сезоны' : 'Озвучки'}
-              </h2>
+          {card.age_allowed && card.content_type === 'movie' && <FilmFiles card={card} />}
+          {card.age_allowed && card.content_type === 'series' && card.groups.length > 0 && (
+            <section id="catalog-files" className="mt-6 scroll-mt-16">
+              <h2 className="px-4 text-base font-bold">Сезоны</h2>
               {card.groups.map((group) => (
                 <div key={group.id} className="mt-3 overflow-hidden rounded-2xl border border-edge bg-panel/60">
                   <div className="flex items-center justify-between gap-2 px-4 py-3">
@@ -297,10 +361,9 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
                       </button>
                     )}
                   </div>
-                  {group.episodes.map((episode) => card.content_type === "series" ? (
-                    <Episode key={episode.id} episode={episode} disabled={busy} onToggle={(item) => markWatched('e', item.id, !item.watched)} />
-                  ) : (
-                    <p key={episode.id} className="px-4 py-2 text-sm">{episode.title}</p>
+                  {group.episodes.map(episode => (
+                    <Episode key={episode.id} number={number} episode={episode} disabled={busy}
+                      onToggle={item => markWatched('e', item.id, !item.watched)} />
                   ))}
                 </div>
               ))}

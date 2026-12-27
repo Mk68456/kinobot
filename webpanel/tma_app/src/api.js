@@ -25,6 +25,8 @@ export const api = {
   choose: (id, stage, index) => call('/orders/options/' + id, { method: 'POST', body: { stage, index } }),
   job: id => call('/orders/jobs/' + id),
   download: id => call('/orders/jobs/' + id + '/download', { method: 'POST' }),
+  catalogDownload: (number, { entry, variant }) =>
+    call('/movie/' + number + '/download', { method: 'POST', body: { entry, variant } }),
   requests: offset => call('/admin/requests?offset=' + offset),
   updateRequest: (id, body) => call('/admin/requests/' + id, { method: 'POST', body }),
   trends: () => call('/trends'),

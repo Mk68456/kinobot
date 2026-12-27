@@ -173,6 +173,14 @@ def job_item(job):
     item.update(id=job['id'], status=job['status'])
     if job['status'] == 'queued':
         item['note'] = provider_queue.status('job', job['id'])
+    if job['status'] == 'ready':
+        row = database.execute("""SELECT d.movie_number,m.age_rating FROM WebDrafts d
+            JOIN Movies m ON m.movie_number=d.movie_number WHERE d.id=? AND d.status='published'""",
+                               (job['draft_id'],)).fetchone()
+        if row and age_access.allowed(job['user_id'], {'age_rating': row[1]}):
+            item.update(publication='published', movie_number=row[0])
+        elif row is None:
+            item['publication'] = 'review' if provider_catalog.policy()[0] else 'private'
     return item
 
 

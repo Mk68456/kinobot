@@ -12,9 +12,19 @@ const files = {
 }
 const local = {
   number: 42, title: 'В каталоге (2013)', content_type: 'series', poster: '/tma/media/broken',
-  age_allowed: true, groups: [], similar: [],
+  age_allowed: true, groups: [{id: 1, name: 'Сезон 1', episodes: [
+    {id: 101, title: 'Серия 1', watched: false, variants: [
+      {entry: 101, variant: 11, voice: 'А', quality: '720p'}, {entry: 101, variant: 12, voice: 'Б', quality: '1080p'},
+    ]},
+  ]}], similar: [],
 }
-const movie = { ...local, number: 7, title: 'Север (2021)', content_type: 'movie', poster: '/fixed.svg' }
+const movie = { ...local, number: 7, title: 'Север (2021)', content_type: 'movie', poster: '/fixed.svg',
+  groups: [{ id: 2, name: 'HD Rezka (RUS)', episodes: [
+    { id: 1, variants: [{entry: 1, variant: 0, voice: 'HD Rezka (RUS)', quality: '720p'}] },
+    { id: 2, variants: [{entry: 2, variant: 0, voice: 'HD Rezka (RUS)', quality: '480p'}] },
+    { id: 3, variants: [{entry: 3, variant: 0, voice: 'ЗаКАДРОМ (RUS)', quality: '1080p Премиум-экран'}] },
+  ]}],
+}
 const film = { number: 'external:movie:8', tmdb_id: 8, year: '2026', title: 'Новый фильм', content_type: 'movie', instant_available: true }
 const show = { number: 'external:series:9', tmdb_id: 9, year: '2025', title: 'Новый сериал', content_type: 'series', instant_available: false }
 const home = {
@@ -28,7 +38,9 @@ async function exercise(browser, width) {
   let role = null
   const submitted = []
   const orders = []
-  const ready = { ...film, id: 'my-job', status: 'ready', quality: '1080p', voice: 'Дубляж' }
+  const ready = { ...film, id: 'my-job', status: 'ready', quality: '1080p', voice: 'Дубляж', publication: 'published', movie_number: 7 }
+  const downloads = []
+  const publications = []
   page.on('pageerror', error => errors.push(error.message))
   // Simulate the last resize callback being delivered after a tab has unmounted.
   await page.addInitScript(() => {
@@ -84,11 +96,19 @@ async function exercise(browser, width) {
       orders.push(route.request().postDataJSON())
       return route.fulfill({ json: { job: { ...ready, status: 'working' } } })
     }
+    if (name === '/tma/api/movie/7/download' || name === '/tma/api/movie/42/download') {
+      downloads.push(route.request().postDataJSON())
+      return route.fulfill({ json: { url: 'https://test.invalid/tma/download', file_name: 'saved' + downloads.length + '.mp4' } })
+    }
+    if (name === '/tma/api/admin/requests/8') {
+      publications.push(route.request().postDataJSON())
+      return route.fulfill({json: {status: 'added'}})
+    }
     const json = {
       '/tma/api/orders': { orders: [ready], requests: [] },
       '/tma/api/orders/jobs/my-job': ready,
       '/tma/api/orders/jobs/my-job/download': { url: 'https://test.invalid/tma/download', file_name: 'film.mp4' },
-      '/tma/api/admin/requests': { items: [{ ...film, id: 8, votes: 1, status: 'new' }], total: 1, limit: 20 },
+      '/tma/api/admin/requests': { items: [{ ...film, id: 8, votes: 1, status: 'planned', publication_token: 'proof' }], total: 1, limit: 20, offset: 0 },
       '/tma/api/home': { ...home, admin_role: role },
       '/tma/api/admin': { role, enabled: true, batches: [] },
       '/tma/api/profile': { display_name: 'Тестовый профиль', age: home.prefs },
@@ -132,6 +152,8 @@ async function exercise(browser, width) {
   await button('Начать выгрузку · 1080p').tap()
   await button('Скачать файл').tap()
   await page.waitForFunction(() => window.downloaded?.file_name === 'film.mp4')
+  await page.getByText('Добавлено в каталог').waitFor()
+  await button('Открыть карточку').waitFor()
   assert.deepEqual(await page.evaluate(() => window.links), [])
   await close()
   await block.getByRole('button', { name: 'Сериалы' }).click()
@@ -151,6 +173,13 @@ async function exercise(browser, width) {
   ])
   await close()
   await weekly.getByRole('button').first().click()
+  await page.getByRole('button', {name: /Серия 1 Озвучки/}).tap()
+  await button('Б').tap()
+  assert.equal(await button('720p').count(), 0)
+  await button('Скачать файл').tap()
+  await page.waitForFunction(() => window.downloaded?.file_name === 'saved1.mp4')
+  assert.deepEqual(downloads[0], {entry: 101, variant: 12})
+  assert.equal(await button('Просмотрено · Серия 1').getAttribute('aria-pressed'), 'false')
   await page.getByText(/Смотреть в Telegram-боте/).click()
   await close()
   assert.deepEqual(await page.evaluate(() => window.links), [
@@ -199,6 +228,16 @@ async function exercise(browser, width) {
   await tab('Желаемое')
   await page.getByText(movie.title).tap()
   await page.getByText(/Смотреть в Telegram-боте/).waitFor()
+  await button('480p').tap()
+  await button('Скачать файл').tap()
+  await page.waitForFunction(() => window.downloaded?.file_name === 'saved2.mp4')
+  await button('ЗаКАДРОМ (RUS)').tap()
+  assert.equal(await button('480p').count(), 0)
+  assert.equal(await button('1080p Премиум-экран').getAttribute('aria-pressed'), 'true')
+  await button('Скачать файл').tap()
+  await page.waitForFunction(() => window.downloaded?.file_name === 'saved3.mp4')
+  assert.deepEqual(downloads.slice(1), [{entry: 2, variant: 0}, {entry: 3, variant: 0}])
+  assert(await page.locator('#catalog-files').evaluate(el => el.scrollWidth <= el.clientWidth))
   assert.equal(await page.getByText('Массовая выгрузка').count(), 0)
   await close()
   await page.getByText(movie.title, { exact: true }).waitFor()
@@ -237,12 +276,16 @@ async function exercise(browser, width) {
   await checkTarget('В каталоге', '2013', 'series', { catalog_number: 42 })
   await tab('Управление')
   await page.getByRole('button', { name: /Заявки пользователей/ }).tap()
+  await button('Повторить публикацию').tap()
+  await button('Варианты фильма').waitFor()
+  await page.waitForFunction(() => !document.querySelector('fieldset[disabled]'))
+  assert.deepEqual(publications, [{action:'publish', token:'proof'}])
   await button('Варианты фильма').tap()
   assert.equal(await page.getByLabel('Название проекта').inputValue(), film.title)
   assert.equal(await page.locator('nav button').count(), 6)
   assert.deepEqual(errors, [])
   await page.close()
-  console.log('OK', width, 'posters, trends, requests, filters, tab switching, admin bulk movies/series')
+  console.log('OK', width, 'catalogue files, episode variants, publication, requests, filters, tabs, bulk movies/series')
 }
 
 async function main() {

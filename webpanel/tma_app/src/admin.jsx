@@ -101,7 +101,7 @@ function CreatorSettings({ data, busy, onSave, onChangeAdmin }) {
                 <option key={age} value={age}>{age || 'Выберите маркировку'}</option>
               ))}
             </select>
-            <span className="mt-1 block text-xs text-white/60">Карточки TMDB без однозначной российской маркировки останутся в черновиках.</span>
+            <span className="mt-1 block text-xs text-white/60">Для быстрой выгрузки из Mini App без подтверждённой маркировки TMDB или КП применяется ограничение 18+.</span>
           </label>
         )}
         <button className={PRIMARY} disabled={busy}>Сохранить настройки</button>
@@ -162,6 +162,12 @@ function UserRequests({ onBulk }) {
             item.season && 'Сезон ' + item.season, item.episode && 'Серия ' + item.episode,
             item.voice || 'Любая озвучка', 'Голосов ' + item.votes].filter(Boolean).join(' · ')}</p>
           <p className="text-glow">{status[item.status]}</p>
+          {item.publication_token && <div className="space-y-2 rounded-xl bg-ink p-3">
+            <p className="text-xs text-white/75">Файл готов. Если маркировка не найдена, новая карточка получит ограничение 18+.</p>
+            <button className={PRIMARY} onClick={() => refresh(list.offset, () => api.updateRequest(item.id, {
+              action: 'publish', token: item.publication_token,
+            }))}>Повторить публикацию</button>
+          </div>}
           {item.status !== 'added' && <>
             <div className="flex flex-wrap gap-2">
               {(item.tmdb_id || item.catalog_number) && <button className={PRIMARY} onClick={() => onBulk(item)}>

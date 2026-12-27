@@ -88,6 +88,9 @@ class PreviewStream:
                 reference = {'chat_id': row[0], 'message_id': row[1]}
         if not reference:
             raise ValueError('Для файла нет ссылки на сообщение Storage.')
+        return await self.storage_source(reference)
+
+    async def storage_source(self, reference):
         client = await self.connected()
         message = await client.get_messages(reference['chat_id'], ids=reference['message_id'])
         if not message or not message.document:
@@ -97,9 +100,12 @@ class PreviewStream:
     async def handle(self, request):
         return await self.stream(request, request.match_info['id'], request['admin_id'])
 
-    async def stream(self, request, asset_id, admin_id, download_headers=None):
+    async def stream(self, request, asset_id=None, admin_id=None, download_headers=None, *, reference=None):
         async with self.slots:
-            client, message = await self.source(asset_id, admin_id)
+            if reference is not None:
+                client, message = await self.storage_source(reference)
+            else:
+                client, message = await self.source(asset_id, admin_id)
             size = message.document.size
             if not size:
                 raise ValueError('Видео пустое.')

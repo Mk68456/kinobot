@@ -17,7 +17,7 @@ from database import age_access, categories, people, progress, stats, viewer_fee
 from database.search import get_movie_from_numb, get_movies_by_title
 from services import instant, project_cast, project_ratings, tmdb
 from services.subscriptions import check_subscription
-from webpanel import tma_discovery
+from webpanel import tma_discovery, tma_variants
 
 logger = logging.getLogger(__name__)
 
@@ -387,7 +387,7 @@ async def random_movie(request):
     return web.json_response({"number": cards[0][0] if cards else None})
 
 
-def _groups(user_id, number, content_type):
+def _groups(user_id, number, content_type, variants):
     if content_type == "series":
         cats = categories.get_seasons_by_movie(number)
         season_marks = progress.season_progress(user_id, number)
@@ -400,7 +400,8 @@ def _groups(user_id, number, content_type):
         season_number = category[2] if content_type == "series" else None
         marks = progress.episode_marks(user_id, cid)
         episodes = [
-            {"id": episode[0], "title": episode[1], "type": episode[3], "watched": episode[0] in marks}
+            {"id": episode[0], "title": episode[1], "type": episode[3], "watched": episode[0] in marks,
+             "variants": variants.get(episode[0], [])}
             for episode in categories.get_subcategories_by_category(cid)
         ]
         group = {"id": cid, "name": name, "episodes": episodes}
@@ -443,6 +444,7 @@ async def movie(request):
             if details:
                 project_ratings.remember(item['content_type'], details)
                 item['tmdb_rating'] = project_ratings.rating(number)
+    variants = tma_variants.choices(number, item["content_type"] == "series") if age_allowed else {}
     item.update({
         "description": info.get("card_description"),
         "trailer": info.get("movie_trailer") if age_allowed else None,
@@ -453,7 +455,8 @@ async def movie(request):
         "feedback": wishlist.feedback_state(user_id, number),
         "rating": viewer_ratings.summary(user_id, number) if age_allowed else None,
         "watched": progress.is_watched(user_id, number, item["content_type"]),
-        "groups": _groups(user_id, number, item["content_type"]) if age_allowed else [],
+        "groups": _groups(user_id, number, item["content_type"], variants) if age_allowed else [],
+        "main_file": bool(age_allowed and item["content_type"] == "movie" and info.get("movie_file")),
         "similar": _feed(viewer_feed.similar(number, user_id=user_id)) if age_allowed else [],
     })
     return web.json_response(item)

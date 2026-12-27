@@ -8,6 +8,7 @@ from services import project_ratings
 from webpanel import provider_import, repository
 
 _TITLE_YEAR = re.compile(r'\s*\(((?:19|20)[0-9]{2})\)\s*$')
+MISSING_AGE = 'Новой карточке нужна возрастная маркировка: откройте черновик.'
 
 
 def split_title(title):
@@ -211,8 +212,13 @@ def publish(draft_id, admin_id, *, automatic=False):
                 age = project_ratings.certification(payload['content_type'], project_ratings.project_id(payload))
                 if body.get('age_rating') and body['age_rating'] != age:
                     raise ValueError('Проверьте возрастную маркировку в черновике.')
+                # Only a completed TMA order may use the strictest local limit.
+                # Do not record that limit as a certificate from TMDB.
+                if not age and database.execute("""SELECT 1 FROM TmaOrders t JOIN InstantJobs j ON j.id=t.job_id
+                        WHERE j.draft_id=? AND j.status='ready' AND j.file_id IS NOT NULL""", (draft_id,)).fetchone():
+                    age = '18+'
             if not age:
-                raise ValueError('Новой карточке нужна возрастная маркировка: откройте черновик.')
+                raise ValueError(MISSING_AGE)
             body['age_rating'] = age
         repository.save_draft(admin_id, body, draft_id)
         number = repository.publish(draft_id, admin_id)

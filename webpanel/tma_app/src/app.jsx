@@ -424,6 +424,7 @@ export default function App() {
       <AnimatePresence>
         {typeof selected === 'string' && (
           <ExternalProject key={selected} selection={selected}
+            onOpen={open}
             onClose={() => setSelected(null)} onActor={openActor} onBulk={home?.admin_role ? openBulk : undefined} />
         )}
         {typeof selected === 'number' && (

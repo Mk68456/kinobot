@@ -192,12 +192,37 @@ async def administrator_change(request):
     return web.json_response(_settings())
 
 
+def _blocked_publication(request, item):
+    """Only offer the old missing-age failure to the owner of the file or the creator."""
+    from webpanel import repository
+    if item['status'] not in ('new', 'planned') or not item['draft_id'] or not provider_catalog.policy()[0]:
+        return None
+    row = database.execute("""SELECT f.admin_id,f.asset_id FROM ProviderFiles f
+            JOIN InstantJobs j ON j.draft_id=f.draft_id AND j.asset_id=f.asset_id
+            JOIN TmaOrders t ON t.job_id=j.id JOIN WebAssets a ON a.id=f.asset_id AND a.admin_id=f.admin_id
+            WHERE f.draft_id=? AND j.request_id=? AND f.publish_error=? AND j.status='ready'
+            AND a.status='ready' AND a.file_id=j.file_id LIMIT 1""",
+                           (item['draft_id'], item['id'], provider_catalog.MISSING_AGE)).fetchone()
+    if not row or _scope(request) not in (None, row[0]):
+        return None
+    draft = repository.draft(item['draft_id'], row[0])
+    if not draft or draft['status'] != 'draft' or draft['stream_pending']:
+        return None
+    body = draft['body']
+    if body.get('age_rating') or len(body['items']) != 1 or body['items'][0]['asset_id'] != row[1]:
+        return None
+    return row[0], repository.review_token(draft)
+
+
 async def requests_list(request):
     from webpanel.tma_orders import request_item
     page = content_requests.web_page(request.query.get('offset', 0), 20)
     items = []
     for row in page['items']:
         item = request_item(row)
+        blocked = _blocked_publication(request, row)
+        if blocked:
+            item['publication_token'] = blocked[1]
         link = database.execute("""SELECT DISTINCT catalog_number FROM TmaRequests
             WHERE request_id=? AND catalog_number IS NOT NULL LIMIT 2""", (row['id'],)).fetchall()
         item['catalog_number'] = link[0][0] if len(link) == 1 else None
@@ -215,7 +240,13 @@ async def request_update(request):
         raise web.HTTPNotFound(reason='Заявка не найдена.')
     if current['status'] == 'added':
         raise ValueError('Проект уже добавлен.')
-    if data.get('status') == 'added':
+    if data.get('action') == 'publish':
+        with database.transaction():
+            blocked = _blocked_publication(request, current)
+            if not blocked or data.get('token') != blocked[1]:
+                raise ValueError('Черновик изменился или недоступен. Обновите заявки.')
+            provider_catalog.publish(current['draft_id'], blocked[0], automatic=True)
+    elif data.get('status') == 'added':
         number = integer(data.get('movie_number'), 2**63 - 1, 1)
         card = database.execute("""SELECT content_type FROM Movies m WHERE movie_number=? AND (
             COALESCE(m.movie_file,'')<>'' OR EXISTS (

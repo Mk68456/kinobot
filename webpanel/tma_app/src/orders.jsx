@@ -37,14 +37,14 @@ function usePoll(enabled, refresh, setError) {
   }, [enabled, refresh, setError])
 }
 
-function Download({ id }) {
+export function Download({ id, number, choice }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const download = async () => {
     setBusy(true)
     setError('')
     try {
-      const file = await api.download(id)
+      const file = choice ? await api.catalogDownload(number, choice) : await api.download(id)
       const app = window.Telegram?.WebApp
       if (app?.downloadFile && app.isVersionAtLeast?.('8.0')) app.downloadFile(file)
       else {
@@ -59,7 +59,14 @@ function Download({ id }) {
     } catch (e) { setError(e.message) } finally { setBusy(false) }
   }
   return <div>
-    <button className={PRIMARY} onClick={download} disabled={busy}>{busy ? 'Готовим ссылку…' : 'Скачать файл'}</button>
+    <button className={PRIMARY + (choice ? ' flex w-full items-center justify-center gap-2 py-3' : '')}
+      onClick={download} disabled={busy}>
+      {choice && <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+      </svg>}
+      {busy ? 'Готовим ссылку…' : 'Скачать файл'}
+    </button>
     {error && <ErrorBox text={error} />}
   </div>
 }
@@ -69,12 +76,16 @@ function Order({ item, onOpen }) {
     <p className="font-bold">{item.title}{item.quality && item.year ? ' (' + item.year + ')' : ''}</p>
     {target(item) && <p className="text-xs text-white/65">{target(item)}</p>}
     <p role="status" className="text-glow">{item.note || STATUS[item.status] || 'Проверяем статус'}</p>
+    {item.publication && <p className="text-xs text-white/75">{{
+      published: 'Добавлено в каталог', review: 'Публикация ждёт проверки администратора',
+      private: 'Личная выгрузка · автопубликация выключена',
+    }[item.publication]}</p>}
     {item.status === 'ready' && <Download id={item.id} />}
     {item.movie_number && onOpen && <button className={BUTTON} onClick={() => onOpen(item.movie_number)}>Открыть карточку</button>}
   </div>
 }
 
-export function ProjectActions({ card }) {
+export function ProjectActions({ card, onOpen }) {
   const [season, setSeason] = useState('')
   const [episode, setEpisode] = useState('')
   const [voice, setVoice] = useState('')
@@ -139,7 +150,7 @@ export function ProjectActions({ card }) {
         </label>)}
     </fieldset>}
     {order ? <>
-      <Order item={order} />
+      <Order item={order} onOpen={onOpen} />
       <p className="text-xs text-white/60">Статус сохраняется в профиле в разделе «Мои заявки и выгрузки».</p>
     </> : !mode ? <>
       <div className="flex flex-wrap gap-2">
