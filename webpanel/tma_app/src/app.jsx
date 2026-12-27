@@ -413,7 +413,7 @@ export default function App() {
       {tab !== 'home' && <header className="mb-4 px-4"><Brand /></header>}
 
       {tab === 'home' && <Home data={home} onOpen={open} onCatalog={openCatalog} />}
-      {tab === 'admin' && <Admin target={bulkTarget} onClearTarget={() => setBulkTarget(null)} />}
+      {tab === 'admin' && <Admin target={bulkTarget} onTarget={setBulkTarget} onClearTarget={() => setBulkTarget(null)} />}
       {tab === 'catalog' && <Catalog initialSection={catalogSection} sections={home ? home.sections : []} onOpen={open} />}
       {tab === 'search' &&
         <Search key={actorSearch?.version} initialActor={actorSearch?.name}
@@ -423,7 +423,7 @@ export default function App() {
 
       <AnimatePresence>
         {typeof selected === 'string' && (
-          <ExternalProject key={selected} selection={selected} botUsername={home?.bot_username}
+          <ExternalProject key={selected} selection={selected}
             onClose={() => setSelected(null)} onActor={openActor} onBulk={home?.admin_role ? openBulk : undefined} />
         )}
         {typeof selected === 'number' && (

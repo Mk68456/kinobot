@@ -422,55 +422,17 @@ async def episode_input(message, state):
 
 
 async def verify_target(message, state):
-    from datetime import datetime, timedelta, timezone
+    from services.request_target import InvalidTarget, verify
     data = await state.get_data()
     if data['request_kind'] != 'series':
         return True
     target = target_data(data)
-    structure = await series_structure(data['request_selected']['tmdb_id'])
-    note = "Данные о выпуске недоступны: требуется ручная проверка администратором."
-    expected = ""
-    if structure is not None:
-        note = {"Ended": "Сериал завершён.", "Canceled": "Сериал отменён."}.get(
-            structure.get('status'), "Статус сериала: продолжается или уточняется.")
-        season = target['season']
-        if season and not any(s.get('season_number') == season for s in structure.get('seasons', [])):
-            await message.answer(note + " Такой сезон не найден в TMDB. Введите другой номер сезона.")
-            await state.set_state("Request:season")
-            return False
-        if not season:
-            parts = []
-            today = datetime.now(timezone(timedelta(hours=3))).date().isoformat()
-            for summary in structure.get('seasons', []):
-                sn = summary.get('season_number', 0)
-                if not sn or not summary.get('air_date') or summary['air_date'] > today:
-                    continue
-                info = await series_structure(data['request_selected']['tmdb_id'], sn)
-                if info is None:
-                    note += " Состав сезонов недоступен: требуется ручная проверка."
-                    parts = []
-                    break
-                parts.extend(f"{sn}:{e['episode_number']}" for e in info.get('episodes', [])
-                             if e.get('air_date') and e['air_date'] <= today)
-            expected = ','.join(parts)
-            if not expected:
-                note += " Нет подтверждённого списка вышедших серий: ручная проверка."
-        if season:
-            info = await series_structure(data['request_selected']['tmdb_id'], season)
-            if info is None:
-                note += " Состав сезона недоступен: требуется ручная проверка."
-            else:
-                episodes = info.get('episodes') or []
-                if target['episode']:
-                    episodes = [e for e in episodes if e.get('episode_number') == target['episode']]
-                today = datetime.now(timezone(timedelta(hours=3))).date().isoformat()
-                if not episodes or any(not e.get('air_date') or e['air_date'] > today for e in episodes):
-                    await message.answer("Серия или полный сезон ещё не вышли, дата неизвестна либо номер не найден. "
-                                         "Введите номер уже вышедшей серии или 0 для полностью вышедшего сезона.")
-                    await state.set_state("Request:episode")
-                    return False
-                expected = ','.join(str(e['episode_number']) for e in episodes)
-                note += " Запрошенные серии вышли по данным TMDB."
+    try:
+        note, expected = await verify(data['request_selected']['tmdb_id'], target['season'], target['episode'], series_structure)
+    except InvalidTarget as error:
+        await message.answer(str(error))
+        await state.set_state('Request:' + error.field)
+        return False
     await state.update_data(request_verification=note, request_expected=expected)
     return True
 

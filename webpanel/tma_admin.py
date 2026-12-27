@@ -3,9 +3,9 @@ import re
 
 from aiohttp import web
 
-from database import administrators, instant_settings, provider_batches, stats
+from database import administrators, content_requests, instant_settings, provider_batches, stats
 from database.connection import database
-from services import provider_catalog
+from services import project_ratings, provider_catalog
 
 
 def role(user_id):
@@ -81,7 +81,9 @@ async def _batch_project(data):
         card = await tmdb.details(number, kind)
         if not card:
             raise web.HTTPNotFound(reason='Проект в TMDB не найден.')
+        project_ratings.remember(kind, {**card, 'tmdb_id': number})
         return {
+            'tmdb_id': number,
             'title': card['title'], 'year': card.get('year') or data.get('year'), 'content_type': kind,
             'metadata': {'description': str(card.get('overview') or '')[:2500],
                          'poster_url': str(card.get('poster_url') or '')[:1000]},
@@ -190,8 +192,54 @@ async def administrator_change(request):
     return web.json_response(_settings())
 
 
+async def requests_list(request):
+    from webpanel.tma_orders import request_item
+    page = content_requests.web_page(request.query.get('offset', 0), 20)
+    items = []
+    for row in page['items']:
+        item = request_item(row)
+        link = database.execute("""SELECT DISTINCT catalog_number FROM TmaRequests
+            WHERE request_id=? AND catalog_number IS NOT NULL LIMIT 2""", (row['id'],)).fetchall()
+        item['catalog_number'] = link[0][0] if len(link) == 1 else None
+        items.append(item)
+    return web.json_response({**page, 'items': items})
+
+
+async def request_update(request):
+    from webpanel.tma_api import _json
+    from webpanel.tma_orders import integer, request_item
+    data = await _json(request)
+    key = int(request.match_info['id'])
+    current = content_requests.get(key)
+    if not current:
+        raise web.HTTPNotFound(reason='Заявка не найдена.')
+    if current['status'] == 'added':
+        raise ValueError('Проект уже добавлен.')
+    if data.get('status') == 'added':
+        number = integer(data.get('movie_number'), 2**63 - 1, 1)
+        card = database.execute("""SELECT content_type FROM Movies m WHERE movie_number=? AND (
+            COALESCE(m.movie_file,'')<>'' OR EXISTS (
+                SELECT 1 FROM MovieCategories c JOIN MovieSubcategories s ON s.category_id=c.id
+                LEFT JOIN EpisodeVariants v ON v.episode_id=s.id WHERE c.movie_number=m.movie_number
+                AND (COALESCE(s.file_id,'')<>'' OR COALESCE(v.file_id,'')<>'')))""", (number,)).fetchone()
+        if not card or card[0] != current['content_type'] or not content_requests.target_available(current, number, manual=True):
+            raise ValueError('Проверьте номер карточки и наличие запрошенных файлов.')
+        linked = database.execute('SELECT tmdb_id FROM TmdbLinks WHERE movie_number=?', (number,)).fetchone()
+        if linked and current['tmdb_id'] and linked[0] != current['tmdb_id']:
+            raise ValueError('Карточка относится к другому проекту.')
+        with database.transaction():
+            database.execute("UPDATE ContentRequests SET status='added',movie_number=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                             (number, key))
+            project_ratings.link(number, card[0], current.get('tmdb_id'))
+    else:
+        content_requests.set_status(key, data.get('status'))
+    return web.json_response(request_item(content_requests.get(key)))
+
+
 def configure(app):
     app.add_routes([
+        web.get('/tma/api/admin/requests', _authorized(requests_list)),
+        web.post('/tma/api/admin/requests/{id}', _authorized(request_update)),
         web.get('/tma/api/admin', _authorized(dashboard)),
         web.post('/tma/api/admin/batches', _authorized(create_batch)),
         web.get('/tma/api/admin/batches/{id}', _authorized(batch_detail)),

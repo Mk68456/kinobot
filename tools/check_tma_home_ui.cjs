@@ -27,6 +27,8 @@ async function exercise(browser, width) {
   const errors = []
   let role = null
   const submitted = []
+  const orders = []
+  const ready = { ...film, id: 'my-job', status: 'ready', quality: '1080p', voice: 'Дубляж' }
   page.on('pageerror', error => errors.push(error.message))
   // Simulate the last resize callback being delivered after a tab has unmounted.
   await page.addInitScript(() => {
@@ -51,6 +53,7 @@ async function exercise(browser, width) {
     if (name === '/tma/static/telegram-web-app.js') {
       return route.fulfill({ contentType: 'application/javascript', body:
         'window.links=[];window.Telegram={WebApp:{ready(){},expand(){},openTelegramLink(url){links.push(url)},' +
+        'isVersionAtLeast(){return true},downloadFile(params){window.downloaded=params},' +
         'BackButton:{show(){},hide(){},onClick(fn){window.back=fn},offClick(){window.back=null}}}}' })
     }
     if (name === '/fixed.svg') return route.fulfill({
@@ -62,7 +65,30 @@ async function exercise(browser, width) {
         id: 'test', title: 'Проект', year: '2026', status: 'queued', counts: {}, publication: {},
       } })
     }
+    if (name === '/tma/api/orders' && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      orders.push(body)
+      if (body.action === 'voices') return route.fulfill({ json: { voices: ['Студия'] } })
+      if (body.action === 'request') return route.fulfill({ json: { request: { ...body, status: 'new', title: 'Заявка' } } })
+      return route.fulfill({ json: { id: 'lookup', status: 'queued' } })
+    }
+    if (name === '/tma/api/orders/options/lookup') {
+      if (route.request().method() === 'GET') return route.fulfill({ json: {
+        id: 'lookup', status: 'ready', stage: 'voice', choices: ['Дубляж'],
+      } })
+      orders.push(route.request().postDataJSON())
+      return route.fulfill({ json: { id: 'quality', status: 'ready', stage: 'quality',
+        voice: 'Дубляж', choices: ['720p', '1080p'] } })
+    }
+    if (name === '/tma/api/orders/options/quality') {
+      orders.push(route.request().postDataJSON())
+      return route.fulfill({ json: { job: { ...ready, status: 'working' } } })
+    }
     const json = {
+      '/tma/api/orders': { orders: [ready], requests: [] },
+      '/tma/api/orders/jobs/my-job': ready,
+      '/tma/api/orders/jobs/my-job/download': { url: 'https://test.invalid/tma/download', file_name: 'film.mp4' },
+      '/tma/api/admin/requests': { items: [{ ...film, id: 8, votes: 1, status: 'new' }], total: 1, limit: 20 },
       '/tma/api/home': { ...home, admin_role: role },
       '/tma/api/admin': { role, enabled: true, batches: [] },
       '/tma/api/profile': { display_name: 'Тестовый профиль', age: home.prefs },
@@ -95,7 +121,18 @@ async function exercise(browser, width) {
   await button('Запросить у админа').waitFor()
   assert.equal(await page.getByText('Массовая выгрузка').count(), 0)
   await button('Запросить у админа').click()
+  await page.getByLabel('Доступные озвучки').selectOption({ label: 'Студия' })
+  await button('Отправить заявку').click()
+  await page.getByText('Заявка принята').waitFor()
+  await button('Новый запрос').tap()
   await button('Получить сразу').click()
+  await button('Дубляж').tap()
+  await button('1080p').tap()
+  assert.equal(orders.length, 4)
+  await button('Начать выгрузку · 1080p').tap()
+  await button('Скачать файл').tap()
+  await page.waitForFunction(() => window.downloaded?.file_name === 'film.mp4')
+  assert.deepEqual(await page.evaluate(() => window.links), [])
   await close()
   await block.getByRole('button', { name: 'Сериалы' }).click()
   await weekly.getByText('По запросу').click()
@@ -104,13 +141,20 @@ async function exercise(browser, width) {
   await page.getByLabel('Сезон').fill('2')
   await page.getByLabel('Серия', { exact: true }).fill('3')
   await button('Запросить у админа').click()
+  await button('Отправить заявку').tap()
+  await page.getByText('Заявка принята').waitFor()
+  assert.deepEqual(orders.filter(o => o.action !== 'voices'), [
+    { action: 'request', tmdb_id: 8, content_type: 'movie', season: 0, episode: 0, voice: 'Студия' },
+    { action: 'instant', tmdb_id: 8, content_type: 'movie', season: 0, episode: 0 },
+    { stage: 'voice', index: 0 }, { stage: 'quality', index: 1 },
+    { action: 'request', tmdb_id: 9, content_type: 'series', season: 2, episode: 3, voice: '' },
+  ])
   await close()
   await weekly.getByRole('button').first().click()
   await page.getByText(/Смотреть в Telegram-боте/).click()
   await close()
   assert.deepEqual(await page.evaluate(() => window.links), [
-    'https://t.me/test_bot?start=tma_r_m_8', 'https://t.me/test_bot?start=tma_i_m_8',
-    'https://t.me/test_bot?start=tma_r_s_9_2_3', 'https://t.me/test_bot?start=movie_42',
+    'https://t.me/test_bot?start=movie_42',
   ])
   const recent = page.getByRole('group', { name: 'Недавно добавили' }).locator('..')
   await recent.getByRole('button', { name: 'Сериалы' }).click()
@@ -122,6 +166,8 @@ async function exercise(browser, width) {
   const tab = label => page.locator('nav').getByText(label, { exact: true }).tap()
   await tab('Профиль')
   await page.getByText('Тестовый профиль').waitFor()
+  await page.getByRole('button', { name: /Мои заявки и выгрузки/ }).tap()
+  await button('Скачать файл').waitFor()
   await tab('Желаемое')
   await page.getByText(movie.title).waitFor()
   await tab('Главная')
@@ -189,6 +235,10 @@ async function exercise(browser, width) {
   await checkTarget(show.title, show.year, 'series', { tmdb_id: 9, content_type: 'series' })
   await page.getByText('Продолжить просмотр').tap()
   await checkTarget('В каталоге', '2013', 'series', { catalog_number: 42 })
+  await tab('Управление')
+  await page.getByRole('button', { name: /Заявки пользователей/ }).tap()
+  await button('Варианты фильма').tap()
+  assert.equal(await page.getByLabel('Название проекта').inputValue(), film.title)
   assert.equal(await page.locator('nav button').count(), 6)
   assert.deepEqual(errors, [])
   await page.close()

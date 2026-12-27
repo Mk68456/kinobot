@@ -22,7 +22,7 @@ export function ErrorBox({ text, onRetry }) {
 }
 
 function grade(item) {
-  return item.kp || item.imdb || null
+  return item.kp || item.imdb || (item.tmdb_rating != null ? 'TMDB ' + item.tmdb_rating.toFixed(1) : null)
 }
 
 const pendingPosters = new Map()

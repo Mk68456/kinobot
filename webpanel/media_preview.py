@@ -95,8 +95,11 @@ class PreviewStream:
         return client, message
 
     async def handle(self, request):
+        return await self.stream(request, request.match_info['id'], request['admin_id'])
+
+    async def stream(self, request, asset_id, admin_id, download_headers=None):
         async with self.slots:
-            client, message = await self.source(request.match_info['id'], request['admin_id'])
+            client, message = await self.source(asset_id, admin_id)
             size = message.document.size
             if not size:
                 raise ValueError('Видео пустое.')
@@ -108,6 +111,8 @@ class PreviewStream:
             headers = {'Content-Type': mime, 'Content-Length': str(end-start+1),
                        'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
                        'X-Content-Type-Options': 'nosniff'}
+            if download_headers:
+                headers.update(download_headers)
             if status == 206:
                 headers['Content-Range'] = f'bytes {start}-{end}/{size}'
             if request.method == 'HEAD':

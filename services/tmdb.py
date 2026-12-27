@@ -169,6 +169,32 @@ async def get_overview(tmdb_id, content_type: str = "movie"):
     return None
 
 
+def russian_age(item, kind):
+    """Only unambiguous Russian certificates. No conversion of foreign ratings."""
+    field = "release_dates" if kind == "movie" else "content_ratings"
+    values = set()
+    data = item.get(field)
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return None
+    for region in data["results"]:
+        if not isinstance(region, dict) or region.get("iso_3166_1") != "RU":
+            continue
+        rows = (region.get("release_dates") or []) if kind == "movie" else [region]
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            raw = row.get("certification" if kind == "movie" else "rating")
+            value = str(raw if raw is not None else "").strip()
+            if value:
+                values.add(value if value.endswith("+") else value + "+")
+    if not values:
+        return None
+    age = next(iter(values))
+    return age if len(values) == 1 and age in ("0+", "6+", "12+", "16+", "18+") else "conflict"
+
+
 async def details(tmdb_id, content_type: str = "movie", *, include_cast=False):
     """Return a complete public card for a user request."""
     if not TMDB_API_KEY or content_type not in ("movie", "series"):
@@ -181,9 +207,9 @@ async def details(tmdb_id, content_type: str = "movie", *, include_cast=False):
         return None
     endpoint = "tv" if content_type == "series" else "movie"
     credits = "aggregate_credits" if content_type == "series" else "credits"
-    params = {"api_key": TMDB_API_KEY}
-    if include_cast:
-        params["append_to_response"] = credits
+    ratings = "release_dates" if content_type == "movie" else "content_ratings"
+    params = {"api_key": TMDB_API_KEY, "append_to_response": ratings + ("," + credits if include_cast else "")}
+    localized = None
     for language in ("ru-RU", "en-US"):
         try:
             async with _new_session() as session:
@@ -193,7 +219,7 @@ async def details(tmdb_id, content_type: str = "movie", *, include_cast=False):
                 )
         except Exception:
             logger.exception("Ошибка получения карточки TMDB id=%s", tmdb_id)
-            return None
+            return localized
         title = item.get("title") or item.get("name")
         if title:
             date = item.get("release_date") or item.get("first_air_date") or ""
@@ -208,15 +234,21 @@ async def details(tmdb_id, content_type: str = "movie", *, include_cast=False):
                 "overview": (item.get("overview") or "").strip() or None,
                 "poster_url": f"{_IMAGE_BASE}{poster}" if poster else None,
             }
+            score, votes = item.get("vote_average"), item.get("vote_count")
+            result["tmdb_votes"] = votes if type(votes) is int and votes > 0 else 0
+            result["tmdb_rating"] = score if (
+                type(score) in (int, float) and 0 <= score <= 10 and result["tmdb_votes"]
+            ) else None
+            result["tmdb_age"] = russian_age(item, content_type)
             if include_cast:
-                score = item.get("vote_average")
-                result["tmdb_rating"] = score if (
-                    type(score) in (int, float) and 0 <= score <= 10 and (item.get("vote_count") or 0) > 0
-                ) else None
                 result["credits"] = item.get(credits) or {}
+            if localized:
+                localized["overview"] = result["overview"]
+                return localized
             if result["overview"] or language == "en-US":
                 return result
-    return None
+            localized = result
+    return localized
 
 
 async def check_connectivity():

@@ -286,10 +286,15 @@ async def publish_package(request):
 
 
 async def notify_request_for_draft(request, draft_id, number):
-    """Queue one completion message for everyone who requested this draft."""
+    """Notify chat voters even if TMA publication already marked the request complete."""
     from database import content_requests
     current = content_requests.by_draft(draft_id)
-    if not current or current['status'] == 'added':
+    if not current or current['notification_job'] or (
+            current['status'] == 'added' and current['movie_number'] != number):
+        return
+    if not database.execute("""SELECT 1 FROM ContentRequestVotes v WHERE v.request_id=?
+            AND NOT EXISTS (SELECT 1 FROM TmaRequests t WHERE t.user_id=v.user_id AND t.request_id=v.request_id)
+            LIMIT 1""", (current['id'],)).fetchone():
         return
     if not content_requests.target_available(current, number, manual=True):
         return
@@ -337,7 +342,10 @@ async def content_request_action(request):
         draft = repository.draft(current['draft_id'], request['admin_id'])
         if draft:
             return web.json_response({'draft': draft, 'request': current})
+    from services import project_ratings
+    age = project_ratings.certification(current['content_type'], current.get('tmdb_id'))
     draft = repository.save_draft(request['admin_id'], {
+        'age_rating': age,
         'content_type': current['content_type'], 'title': current['title'],
         'description': current.get('overview') or '', 'poster_url': current.get('poster_url') or '',
         'season_name': f"Сезон {current['season']}" if current['season'] else '',

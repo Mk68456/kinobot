@@ -549,6 +549,25 @@ def _viewer_ratings():
 MIGRATIONS += (_viewer_ratings,)
 
 
+def _tma_orders():
+    database.execute("""CREATE TABLE IF NOT EXISTS TmaOptions (
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, created REAL NOT NULL)""")
+    database.execute("""CREATE TABLE IF NOT EXISTS TmaOrders (
+        job_id TEXT PRIMARY KEY REFERENCES InstantJobs(id), options_id TEXT NOT NULL,
+        quality TEXT NOT NULL, UNIQUE(options_id,quality))""")
+    database.execute("""CREATE TABLE IF NOT EXISTS TmaRequests (
+        user_id INTEGER NOT NULL, request_id INTEGER NOT NULL REFERENCES ContentRequests(id),
+        catalog_number INTEGER, ordinary INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,request_id))""")
+    database.execute("""CREATE TABLE IF NOT EXISTS TmdbProjects (
+        kind TEXT NOT NULL, tmdb_id INTEGER NOT NULL, score REAL, votes INTEGER,
+        age TEXT, fetched REAL NOT NULL, PRIMARY KEY(kind,tmdb_id))""")
+    database.execute("""CREATE TABLE IF NOT EXISTS TmdbLinks (
+        movie_number INTEGER PRIMARY KEY, kind TEXT NOT NULL, tmdb_id INTEGER NOT NULL)""")
+
+
+MIGRATIONS += (_tma_orders,)
+
+
 def migrate(backup_dir=None):
     version = database.execute("PRAGMA user_version").fetchone()[0]
     if version > len(MIGRATIONS):

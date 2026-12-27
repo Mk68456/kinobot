@@ -229,6 +229,8 @@ async def selection(call, state):
     try:
         # Use the same request/vote identity; a private file does not publish the catalogue.
         with database.transaction():
+            from services.project_ratings import remember
+            remember(payload['content_type'], selected)
             request = requests.vote(call.from_user.id, selected['title'], payload['content_type'],
                                     payload['season'], selected.get('tmdb_id'), year=payload['year'],
                                     overview=selected.get('overview'), poster_url=selected.get('poster_url'),

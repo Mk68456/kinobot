@@ -19,6 +19,14 @@ async function call(path, options = {}) {
 
 export const api = {
   home: () => call('/home'),
+  order: body => call('/orders', { method: 'POST', body }),
+  orders: () => call('/orders'),
+  options: id => call('/orders/options/' + id),
+  choose: (id, stage, index) => call('/orders/options/' + id, { method: 'POST', body: { stage, index } }),
+  job: id => call('/orders/jobs/' + id),
+  download: id => call('/orders/jobs/' + id + '/download', { method: 'POST' }),
+  requests: offset => call('/admin/requests?offset=' + offset),
+  updateRequest: (id, body) => call('/admin/requests/' + id, { method: 'POST', body }),
   trends: () => call('/trends'),
   moviePosters: (number) => call('/movie/' + number + '/poster'),
   admin: () => call('/admin'),

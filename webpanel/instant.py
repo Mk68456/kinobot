@@ -79,7 +79,7 @@ async def result(request):
     batch = provider_batches.for_job(job['id'])
     # Fulfil the user's order before any catalogue work. Publication is independent
     # and must never delay private delivery or require administrator approval.
-    if not batch:
+    if not batch and not database.execute("SELECT 1 FROM TmaOrders WHERE job_id=?", (job['id'],)).fetchone():
         await notify(request.app['uploads'].bot, job['id'])
     if data.get('ok') is True:
         from services.provider_catalog import publish

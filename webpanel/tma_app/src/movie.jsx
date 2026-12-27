@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { api, openExternal } from './api'
+import { ProjectActions } from './orders'
 import { Cover, ErrorBox, Grid, ScrollRail, Spinner } from './ui'
 
 function Action({ active, onClick, children, tone = 'neon' }) {
@@ -107,47 +108,7 @@ function BulkButton({ card, onBulk }) {
   )
 }
 
-function ProjectActions({ card, botUsername, source, number }) {
-  const [season, setSeason] = useState('')
-  const [episode, setEpisode] = useState('')
-  if (!botUsername) return null
-  const series = card.content_type === 'series'
-  const exactEpisode = series && (+season > 0) && (+episode > 0)
-  const incompleteEpisode = series && Boolean(season || episode) && !exactEpisode
-  const target = exactEpisode ? '_' + Number(season) + '_' + Number(episode) : ''
-  const link = (action) => 'https://t.me/' + botUsername + '?start=tma_' + action + '_' + source + '_' + number + target
-  return (
-    <section className="mx-4 mt-4 space-y-3 rounded-xl border border-edge bg-panel p-3">
-      {series && (
-        <div className="grid grid-cols-2 gap-2">
-          {[['Сезон', season, setSeason, 3], ['Серия', episode, setEpisode, 4]].map(([label, value, setValue, size]) => (
-            <label key={label} className="text-sm text-white/75">
-              {label}
-              <input inputMode="numeric" value={value}
-                onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, '').slice(0, size))}
-                className="mt-1 w-full rounded-lg border border-edge bg-ink px-3 py-2" />
-            </label>
-          ))}
-        </div>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <button disabled={incompleteEpisode} onClick={() => openExternal(link('r'))}
-          className="rounded-lg border border-edge px-3 py-2 text-sm disabled:opacity-40">
-          {source !== 'c' ? 'Запросить у админа' : series ? 'Запросить серию или озвучку' : 'Запросить озвучку'}
-        </button>
-        {card.instant_available && (
-          <button disabled={incompleteEpisode} onClick={() => openExternal(link('i'))}
-            className="rounded-lg bg-neon px-3 py-2 text-sm font-bold text-ink disabled:opacity-40">
-            Получить сразу
-          </button>
-        )}
-      </div>
-      <p className="text-xs text-white/55">Выбор озвучки и подтверждение в Telegram-боте.</p>
-    </section>
-  )
-}
-
-export function ExternalProject({ selection, botUsername, onClose, onActor, onBulk }) {
+export function ExternalProject({ selection, onClose, onActor, onBulk }) {
   const [card, setCard] = useState(null)
   const [error, setError] = useState('')
   const [, kind, id] = selection.split(':')
@@ -175,14 +136,14 @@ export function ExternalProject({ selection, botUsername, onClose, onActor, onBu
             <div className="min-w-0">
               <h1 className="text-lg font-extrabold">{card.title}</h1>
               <p className="text-sm text-white/60">
-                {kind === 'series' ? 'Сериал' : 'Фильм'}{card.year ? ' · ' + card.year : ''} · Вне каталога
+                {kind === 'series' ? 'Сериал' : 'Фильм'}{card.year ? ' · ' + card.year : ''}{card.age_rating && ' · ' + card.age_rating} · Вне каталога
               </p>
               {card.tmdb_rating != null &&
                 <p className="mt-1 text-sm text-glow">TMDB {formatScore(card.tmdb_rating)} из 10</p>}
               {card.description && <p className="mt-2 text-sm text-white/75">{card.description}</p>}
             </div>
           </div>
-          <ProjectActions card={card} botUsername={botUsername} source={kind === 'series' ? 's' : 'm'} number={id} />
+          <ProjectActions card={card} />
           <BulkButton card={card} onBulk={onBulk} />
           <Cast cast={card.cast} onActor={onActor} />
         </>
@@ -279,6 +240,8 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
                 {card.age_rating ? ' · ' + card.age_rating : ''}
                 {(card.kp || card.imdb) ? ' · KP ' + (card.kp || '—') + ' / IMDb ' + (card.imdb || '—') : ''}
               </p>
+              {card.tmdb_rating != null &&
+                <p className="mt-1 text-sm text-glow">TMDB {formatScore(card.tmdb_rating)} из 10</p>}
               {card.description && <p className="mt-2 line-clamp-4 text-sm text-white/70">{card.description}</p>}
             </div>
           </div>
@@ -307,7 +270,7 @@ export default function Movie({ number, botUsername, onClose, onOpen, onActor, o
             </button>
           )}
 
-          {card.age_allowed && <ProjectActions card={card} botUsername={botUsername} source="c" number={number} />}
+          {card.age_allowed && <ProjectActions card={card} />}
           <BulkButton card={card} onBulk={onBulk} />
 
           {card.age_allowed && <Rating rating={card.rating} onSet={rate} busy={busy} />}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
+import { OrderHistory } from './orders'
 import { ErrorBox, Grid, Spinner } from './ui'
 
 const LISTS = [
@@ -167,6 +168,7 @@ export default function Profile({ onOpen, onAgeChange }) {
   return (
     <div className="space-y-4">
       <Identity data={data} onRename={async (nickname) => setData(await api.setNickname(nickname))} />
+      <OrderHistory onOpen={onOpen} />
       <div className="grid grid-cols-3 gap-2">
         <Stat value={counts.wishlist} label="желаемое" />
         <Stat value={counts.liked} label="нравится" />

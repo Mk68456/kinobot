@@ -94,13 +94,14 @@ function CreatorSettings({ data, busy, onSave, onChangeAdmin }) {
           Автопубликация файлов
         </label>
         {form.automatic && (
-          <label className="block text-sm">Возрастная маркировка новых карточек
+          <label className="block text-sm">Маркировка проектов без привязки к TMDB
             <select className={FIELD} required value={form.publication_age}
               onChange={(e) => update('publication_age', e.target.value)}>
               {['', '0+', '6+', '12+', '16+', '18+'].map(age => (
                 <option key={age} value={age}>{age || 'Выберите маркировку'}</option>
               ))}
             </select>
+            <span className="mt-1 block text-xs text-white/60">Карточки TMDB без однозначной российской маркировки останутся в черновиках.</span>
           </label>
         )}
         <button className={PRIMARY} disabled={busy}>Сохранить настройки</button>
@@ -129,7 +130,66 @@ function CreatorSettings({ data, busy, onSave, onChangeAdmin }) {
   )
 }
 
-export default function Admin({ target, onClearTarget }) {
+function UserRequests({ onBulk }) {
+  const [list, setList] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [numbers, setNumbers] = useState({})
+  const refresh = async (offset = 0, change) => {
+    setBusy(true)
+    setError('')
+    try {
+      if (change) await change()
+      setList(await api.requests(offset))
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  return <section className="space-y-3 rounded-xl border border-edge bg-panel p-3 text-sm">
+    <button className="flex w-full justify-between font-semibold" aria-expanded={!!list}
+      disabled={busy} onClick={() => list ? setList(null) : refresh()}>
+      Заявки пользователей <span>{busy ? '…' : list ? '−' : '+'}</span>
+    </button>
+    {error && <ErrorBox text={error} />}
+    {list && <>
+      {!list.items.length && <p>Пока нет заявок.</p>}
+      {list.items.map(item => {
+        const status = { new: 'Новая', planned: 'В работе', added: 'Добавлено', rejected: 'Отклонена' }
+        const update = value => refresh(list.offset, () => api.updateRequest(item.id, {
+          status: value, movie_number: Number(numbers[item.id] || item.catalog_number),
+        }))
+        return <fieldset key={item.id} disabled={busy} className="space-y-2 border-t border-edge pt-3">
+          <p className="font-bold">{item.title}</p>
+          <p className="text-xs text-white/70">{[item.content_type === 'series' ? 'Сериал' : 'Фильм',
+            item.season && 'Сезон ' + item.season, item.episode && 'Серия ' + item.episode,
+            item.voice || 'Любая озвучка', 'Голосов ' + item.votes].filter(Boolean).join(' · ')}</p>
+          <p className="text-glow">{status[item.status]}</p>
+          {item.status !== 'added' && <>
+            <div className="flex flex-wrap gap-2">
+              {(item.tmdb_id || item.catalog_number) && <button className={PRIMARY} onClick={() => onBulk(item)}>
+                {item.content_type === 'series' ? 'Варианты по всем сезонам' : 'Варианты фильма'}
+              </button>}
+              {item.status !== 'planned' && <button className={BUTTON} onClick={() => update('planned')}>В работу</button>}
+              {item.status !== 'rejected' && <button className={BUTTON} onClick={() => update('rejected')}>Отклонить</button>}
+            </div>
+            <div className="flex gap-2">
+              <input className={FIELD + ' min-w-0'} inputMode="numeric" placeholder="№ карточки"
+                aria-label="Номер карточки" value={numbers[item.id] ?? item.catalog_number ?? ''}
+                onChange={e => setNumbers({ ...numbers, [item.id]: e.target.value.replace(/\D/g, '') })} />
+              <button className={BUTTON} onClick={() => update('added')}>Выполнено</button>
+            </div>
+          </>}
+        </fieldset>
+      })}
+      <div className="flex flex-wrap gap-2">
+        {list.offset > 0 && <button className={BUTTON} disabled={busy} onClick={() => refresh(list.offset - list.limit)}>Назад</button>}
+        <button className={BUTTON} disabled={busy} onClick={() => refresh(list.offset)}>Обновить заявки</button>
+        {list.offset + list.limit < list.total && <button className={BUTTON} disabled={busy}
+          onClick={() => refresh(list.offset + list.limit)}>Далее</button>}
+      </div>
+    </>}
+  </section>
+}
+
+export default function Admin({ target, onClearTarget, onTarget }) {
   const [data, setData] = useState(null)
   const [project, setProject] = useState(() => target
     ? { content_type: target.content_type, title: target.title, year: target.year }
@@ -215,6 +275,15 @@ export default function Admin({ target, onClearTarget }) {
       {!data && !error && <Spinner />}
       {data && (
         <>
+          {!active && !target && <UserRequests onBulk={item => {
+            const title = item.title.replace(/\s*\(((?:19|20)\d{2})\)\s*$/, '')
+            const project = { title, content_type: item.content_type, year: item.year || '' }
+            const source = item.catalog_number ? { catalog_number: item.catalog_number }
+              : { tmdb_id: item.tmdb_id, content_type: item.content_type }
+            setProject(project)
+            onTarget({ ...project, source })
+            window.scrollTo(0, 0)
+          }} />}
           {!active && <form className="space-y-3 rounded-xl border border-edge bg-panel p-3"
             onSubmit={(e) => { e.preventDefault(); operate(async () => {
               const batch = await api.adminCreate(target ? { ...target.source, year: project.year } : project)

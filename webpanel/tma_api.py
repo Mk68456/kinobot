@@ -15,7 +15,7 @@ from aiogram.utils.web_app import safe_parse_webapp_init_data
 from database.connection import database
 from database import age_access, categories, people, progress, stats, viewer_feed, viewer_ratings, wishlist
 from database.search import get_movie_from_numb, get_movies_by_title
-from services import instant, project_cast, tmdb
+from services import instant, project_cast, project_ratings, tmdb
 from services.subscriptions import check_subscription
 from webpanel import tma_discovery
 
@@ -35,8 +35,9 @@ TMA_STATIC = Path(__file__).parent / "static" / "tma"
 ASSET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 _CATALOG_CAST = """
-    SELECT m.movie_number,m.movie_title,COALESCE(m.content_type,'movie'),r.body,link.tmdb_id
+    SELECT m.movie_number,m.movie_title,COALESCE(m.content_type,'movie'),r.body,COALESCE(t.tmdb_id,link.tmdb_id)
     FROM Movies m
+    LEFT JOIN TmdbLinks t ON t.movie_number=m.movie_number AND t.kind=m.content_type
     LEFT JOIN RatingCache r ON r.cache_key='id:'||m.rating_source_id
     LEFT JOIN (
         SELECT movie_number,content_type,MIN(tmdb_id) AS tmdb_id
@@ -133,6 +134,7 @@ def _item(number, title, info=None):
         "poster": poster,
         "kp": info.get("rating_kp"),
         "imdb": info.get("rating_imdb"),
+        "tmdb_rating": project_ratings.rating(number),
         "age_rating": info.get("age_rating"),
         "content_type": info.get("content_type") or "movie",
         "section": info.get("catalog_section"),
@@ -375,6 +377,7 @@ async def external_project(request):
         "instant_available": instant.enabled(user_id),
         "cast": project_cast.tmdb_cast(card.get("credits") or {})[:project_cast.CAST_LIMIT],
         "tmdb_rating": card.get("tmdb_rating"),
+        "age_rating": card.get("tmdb_age") if card.get("tmdb_age") in age_access.RATINGS else None,
     })
 
 
@@ -429,6 +432,17 @@ async def movie(request):
     age_allowed = age_access.allowed(user_id, info)
     if age_allowed:
         stats.log_watch(user_id, number, info.get("movie_title"))
+        row = database.execute("""SELECT t.tmdb_id,p.fetched FROM TmdbLinks t LEFT JOIN TmdbProjects p
+            ON p.kind=t.kind AND p.tmdb_id=t.tmdb_id WHERE t.movie_number=? AND t.kind=?""",
+                               (number, item['content_type'])).fetchone()
+        if row and tmdb.TMDB_API_KEY and (row[1] or 0) < time.time() - 86400:
+            try:
+                details = await asyncio.wait_for(tmdb.details(row[0], item['content_type']), 2)
+            except TimeoutError:
+                details = None
+            if details:
+                project_ratings.remember(item['content_type'], details)
+                item['tmdb_rating'] = project_ratings.rating(number)
     item.update({
         "description": info.get("card_description"),
         "trailer": info.get("movie_trailer") if age_allowed else None,
@@ -740,3 +754,5 @@ def configure(app, bot, config, public_url):
     ])
     from webpanel.tma_admin import configure as configure_admin
     configure_admin(app)
+    from webpanel.tma_orders import configure as configure_orders
+    configure_orders(app)

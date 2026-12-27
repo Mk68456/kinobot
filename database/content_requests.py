@@ -35,7 +35,8 @@ def find(title, kind, season=0, tmdb_id=None, episode=0, voice=""):
         return get(row[0])
     normalized = identity(title, kind, season)
     for request_id, saved_title in database.execute(
-        "SELECT id,title FROM ContentRequests WHERE content_type=? AND season=? AND episode=? AND lower(voice)=lower(?)", (kind, season, episode, normalize_voice(voice))
+        "SELECT id,title FROM ContentRequests WHERE content_type=? AND season=? AND episode=? AND lower(voice)=lower(?) "
+        "AND (? IS NULL OR tmdb_id IS NULL OR tmdb_id=?)", (kind, season, episode, normalize_voice(voice), tmdb_id, tmdb_id)
     ).fetchall():
         if identity(saved_title, kind, season) == normalized:
             return get(request_id)
@@ -163,7 +164,8 @@ def complete(request_id, number, admin_id, chat_id, message_id):
             (chat_id, message_id, admin_id),
         ).lastrowid
         database.execute(
-            "INSERT INTO BroadcastRecipients(job_id,user_id) SELECT ?,user_id FROM ContentRequestVotes WHERE request_id=?",
+            "INSERT INTO BroadcastRecipients(job_id,user_id) SELECT ?,v.user_id FROM ContentRequestVotes v WHERE request_id=? "
+            "AND NOT EXISTS(SELECT 1 FROM TmaRequests t WHERE t.user_id=v.user_id AND t.request_id=v.request_id)",
             (job, request_id),
         )
         database.execute(
@@ -218,8 +220,8 @@ def target_available(request, number, manual=False):
                        for sn, eps in targets.items())
         if not voice:
             return True
-        return any(normalize_voice(row[0]) == normalize_voice(voice) for row in database.execute(
-            """SELECT c.name FROM MovieCategories c JOIN MovieSubcategories s ON s.category_id=c.id
+        return any(normalize_voice(voice) in (normalize_voice(row[0]), normalize_voice(row[1])) for row in database.execute(
+            """SELECT c.name,s.name FROM MovieCategories c JOIN MovieSubcategories s ON s.category_id=c.id
                WHERE c.movie_number=? AND COALESCE(s.file_id,'')!=''""", (number,)).fetchall())
     rows = database.execute("""SELECT s.id,s.name FROM MovieSubcategories s
         JOIN MovieCategories c ON c.id=s.category_id WHERE c.movie_number=? AND c.season_number=?""",

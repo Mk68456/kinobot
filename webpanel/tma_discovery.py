@@ -84,9 +84,10 @@ def catalog_index(user_id):
     age, args = age_access.sql_filter(user_id, "m.age_rating")
     rows = database.execute(f"""
         SELECT m.movie_number, m.movie_title, coalesce(m.content_type,'movie'), r.body,
-               link.tmdb_id, s.enabled AND ({age}),
+               coalesce(t.tmdb_id,link.tmdb_id), s.enabled AND ({age}),
                coalesce(m.movie_file,'')<>'' OR media.movie_number IS NOT NULL
           FROM Movies m
+          LEFT JOIN TmdbLinks t ON t.movie_number=m.movie_number AND t.kind=m.content_type
           JOIN CatalogSections s ON s.section_key=m.catalog_section
           LEFT JOIN RatingCache r ON r.cache_key='id:'||m.rating_source_id
           LEFT JOIN (

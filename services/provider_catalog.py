@@ -4,6 +4,7 @@ import json
 import re
 
 from database.connection import database
+from services import project_ratings
 from webpanel import provider_import, repository
 
 _TITLE_YEAR = re.compile(r'\s*\(((?:19|20)[0-9]{2})\)\s*$')
@@ -126,6 +127,7 @@ def published(draft_id, number):
     if not database.execute("SELECT 1 FROM sqlite_master WHERE name='ProviderFiles'").fetchone():
         return
     row = database.execute('SELECT payload FROM ProviderFiles WHERE draft_id=?', (draft_id,)).fetchone()
+    project_ratings.published(draft_id, number, json.loads(row[0]) if row else {})
     if row:
         database.execute('INSERT OR REPLACE INTO ProviderTitles VALUES (?,?)', (identity(json.loads(row[0])), number))
         database.execute('UPDATE ProviderFiles SET publish_error=NULL WHERE draft_id=?', (draft_id,))
@@ -157,6 +159,8 @@ def prepare(admin_id, spec, instance_id, payload):
                     raise ValueError('Есть сезоны без номера. Укажите их номера перед автоматическим дополнением.')
         current, linked = provider_import.create(admin_id, selected, instance_id)
         body = current['body']
+        if not linked and project_ratings.project_id(payload):
+            body['age_rating'] = project_ratings.certification(payload['content_type'], project_ratings.project_id(payload))
         if not linked and isinstance(payload.get('metadata'), dict):
             body.update(description=str(payload['metadata'].get('description') or '')[:2500],
                         poster_url=str(payload['metadata'].get('poster_url') or '')[:1000])
@@ -203,6 +207,10 @@ def publish(draft_id, admin_id, *, automatic=False):
             row = database.execute('SELECT movie_title,catalog_section FROM Movies WHERE movie_number=?', (number,)).fetchone()
             body.update(movie_number=number, title=row[0], catalog_section=row[1])
         elif automatic:
+            if project_ratings.project_id(payload):
+                age = project_ratings.certification(payload['content_type'], project_ratings.project_id(payload))
+                if body.get('age_rating') and body['age_rating'] != age:
+                    raise ValueError('Проверьте возрастную маркировку в черновике.')
             if not age:
                 raise ValueError('Новой карточке нужна возрастная маркировка: откройте черновик.')
             body['age_rating'] = age

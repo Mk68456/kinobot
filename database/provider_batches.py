@@ -117,7 +117,7 @@ def claim(owner, admin_id=None):
         database.execute("UPDATE ProviderBatches SET status='discovering',owner=?,lease_hash=?,lease_until=? WHERE id=?",
                          (owner, hashlib.sha256(token.encode()).hexdigest(), now + 3600, row[0]))
     result = get(row[0])
-    payload = {k: v for k, v in result['payload'].items() if k not in ('select_variants', 'catalog_number')}
+    payload = {k: v for k, v in result['payload'].items() if k not in ('select_variants', 'catalog_number', 'tmdb_id')}
     return {'id': result['id'], 'payload': payload, 'lease': token}
 
 
@@ -202,7 +202,7 @@ def confirm_selection(key, admin_id, choices):
 def _enqueue(batch, variants):
     key, project = batch['id'], batch['payload']
     base = {k: project[k] for k in PROJECT_KEYS}
-    for field in ('metadata', 'catalog_number'):
+    for field in ('metadata', 'catalog_number', 'tmdb_id'):
         if field in project:
             base[field] = project[field]
     seen, skipped, queued = set(), 0, 0
