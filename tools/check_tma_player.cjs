@@ -5,6 +5,7 @@ const path = require('node:path')
 const { chromium, webkit } = require('playwright-core')
 const { origin, signed } = JSON.parse(fs.readFileSync(0, 'utf8'))
 const apple = process.argv.includes('--webkit')
+const compatible = process.argv.includes('--compatible')
 async function run() {
   const browser = apple ? await webkit.launch() : await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
   const errors = [], ranges = [], selected = []
@@ -22,6 +23,7 @@ async function run() {
   }
   page.on('pageerror', e => errors.push(e.message))
   page.on('response', r => {
+    if (process.env.PLAYER_DEBUG && /compatible|tma\/play|hls.light/.test(r.url())) console.log(new URL(r.url()).pathname, r.status())
     if (r.url().includes('/tma/stream?')) ranges.push(r.status())
     if (r.url().endsWith('/tma/api/player')) selected.push(r.request().postDataJSON())
   })
@@ -29,7 +31,7 @@ async function run() {
     if (!process.env.PLAYER_SHOTS) return
     await page.screenshot({path: path.join(process.env.PLAYER_SHOTS, (apple ? 'wk-' : '') + 'player-' + name + '.png')})
   }
-  page.setDefaultTimeout(28000)
+  page.setDefaultTimeout(compatible ? 55000 : 28000)
   const app = page.locator('#kinotime-cinema')
   const button = name => app.getByRole('button', { name, exact: true })
   const movieButton = page.getByRole('button', { name: /Смотреть в приложении|Продолжить с/ })
@@ -70,6 +72,37 @@ async function run() {
     await page.goto(origin + '/tma/')
     await page.getByText('Продолжить просмотр', {exact:true}).first().tap()
     await movieButton.tap()
+    if (compatible) {
+      await app.locator('.kt-compatible').waitFor()
+      await start()
+      assert(await app.locator('video').evaluate(v => v.videoWidth > 0))
+      const progress = app.locator('input[type="range"]')
+      assert(Number(await progress.getAttribute('max')) >= 59)
+      await tap('Пауза')
+      await progress.evaluate(e => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '28')
+        e.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      const atPosition = t => page.waitForFunction(t => {
+        const v = document.querySelector('video')
+        return v?.readyState >= 2 && !v.seeking && v.currentTime + Number(v.dataset.clipStart || 0) >= t
+      }, t)
+      await atPosition(27.9)
+      await tap('Воспроизвести')
+      await atPosition(30.2)
+      if (!await button('Пауза').isVisible()) await tap('Показать управление')
+      await tap('Пауза')
+      await shot('compatible')
+      await tap('К карточке')
+      await page.getByText(/Продолжить с 00:3/).waitFor()
+      await movieButton.tap()
+      await app.locator('.kt-compatible').waitFor()
+      await ready()
+      await atPosition(29.9)
+      assert.deepEqual(errors, [])
+      console.log(apple?'WebKit':'Chromium','OK · automatic FFV1/PCM to H.264/AAC, decoded video, seek, resume')
+      return
+    }
     await start()
     await tap('Пауза')
     await tap('Вперёд на 10 секунд')

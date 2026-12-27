@@ -9,6 +9,6 @@ export default defineConfig({
   build: {
     outDir: '../static/tma',
     emptyOutDir: true,
-    rollupOptions: { output: { entryFileNames: 'static/tma.js', assetFileNames: 'static/[name][extname]' } },
+    rollupOptions: { output: { entryFileNames: 'static/tma.js', chunkFileNames: 'static/[name]-[hash].js', assetFileNames: 'static/[name][extname]' } },
   },
 })

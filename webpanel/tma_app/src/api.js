@@ -21,6 +21,7 @@ async function call(path, options = {}) {
 export const api = {
   home: () => call('/home'),
   player: (body, signal) => call('/player', { method: 'POST', body, signal }),
+  compatible: (key, reason, signal) => call('/player/compatible', { method: 'POST', body: { key, reason }, signal }),
   position: body => call('/player/position', { method: 'POST', body, keepalive: true }),
   episodeArt: (number, season, signal) => call('/movie/' + number + '/seasons/' + season + '/art', { signal }),
   order: body => call('/orders', { method: 'POST', body }),

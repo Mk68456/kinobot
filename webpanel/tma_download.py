@@ -1,6 +1,7 @@
 """Short-lived grants for an instant job or one published catalogue file."""
 import asyncio
 from collections import OrderedDict
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -14,6 +15,7 @@ from services.storage_backup import storage_reference
 from webpanel import tma_api, tma_orders, tma_variants
 
 TTL = 600
+logger = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v', '.mpg', '.mpeg'}
 
 
@@ -144,10 +146,20 @@ async def send_file(request, file_id, headers, check_file, *, inline=False):
         try:
             return await request.app['media_preview'].stream(request, reference=reference, download_headers=headers,
                                                              verify=check_file if inline else None)
-        except (ValueError, web.HTTPNotFound, OSError):
+        except web.HTTPNotFound:
             pass
+        except web.HTTPException:
+            raise
+        except Exception as error:
+            # Only pre-header failures reach us. RPC/session errors should also try the bot's own copy.
+            logger.warning('Storage read failed (%s), trying Bot API', type(error).__name__)
     try:
-        file = await bot.get_file(file_id)
+        cache = request.app.get('tma_reader_cache')
+        file = cache.get('file') if cache is not None else None
+        if file is None:
+            file = await bot.get_file(file_id)
+            if cache is not None:
+                cache['file'] = file
         path = Path(file.file_path)
         if inline:
             headers['Content-Type'] = video_mime(path)
@@ -170,17 +182,23 @@ async def send_file(request, file_id, headers, check_file, *, inline=False):
             if request.method == 'HEAD':
                 return web.Response(status=status, headers=headers)
         async with request.app['tma_small_files']:
-            result = await bot.download_file(file.file_path, timeout=60)
+            data = cache.get('bytes') if cache is not None else None
+            if data is None:
+                result = await bot.download_file(file.file_path, timeout=60)
+                data = result.getvalue()
             check_file()
             if inline:
-                data = result.getvalue()
                 if len(data) != size:
                     raise ValueError
+                if cache is not None:
+                    cache['bytes'] = data
                 return web.Response(body=data[start:end+1], status=status, headers=headers)
-            return web.Response(body=result.getvalue(), headers=headers)
+            return web.Response(body=data, headers=headers)
     except web.HTTPException:
         raise
-    except Exception:
+    except Exception as error:
+        logger.warning('TMA media unavailable (%s, storage=%s, local=%s)', type(error).__name__,
+                       bool(reference), settings.BOT_API_BASE == 'http://127.0.0.1:8081')
         raise web.HTTPServiceUnavailable(reason='Файл временно недоступен. Проверьте подключение хранилища.') from None
 
 

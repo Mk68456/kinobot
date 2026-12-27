@@ -28,6 +28,8 @@ class Session:
     file_id: str
     expires: float
     sequence: int = 0
+    compat_duration: float = 0
+    compat_checked: float = 0
 
     def verify(self):
         if self.expires <= time.monotonic():
@@ -156,6 +158,8 @@ async def season_art(request):
 
 
 def configure(app):
+    from webpanel import tma_compatible
+    tma_compatible.configure(app)
     app['tma_streams'] = OrderedDict()
     app['tma_season_art'] = OrderedDict()
     app.add_routes([

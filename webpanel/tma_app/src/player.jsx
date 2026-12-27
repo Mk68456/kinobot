@@ -3,10 +3,14 @@ import { api } from './api'
 import { Download } from './orders'
 import { bestMatch, fileKey, formatTime, playlist, qualityLabel, voiceLabel } from './playerModel'
 import PlayerVideo from './playerVideo'
+import { playbackTime } from './playerClips'
 import { Control, Icon } from './playerIcons'
 import './player.css'
 
 const speedLabel = speed => String(speed).replace('.', ',') + '×'
+// Retain successful fallback choices only for this Mini App session. Never store stream keys.
+const compatibleFiles = new Set()
+const knownMode = media => compatibleFiles.has(JSON.stringify(media.request)) ? 'manual' : ''
 const titles = { voice: 'Озвучка', quality: 'Качество', season: 'Выберите сезон', speed: 'Скорость', options: 'Настройки' }
 
 function createMedia(episode, file, card, job, offset, autoplay = true) {
@@ -113,6 +117,7 @@ function PlayerBody({ source, card, backRef, onClose }) {
   })
   const { episode, file } = media
   const [preferences, setPreferences] = useState({ speed: 1, auto: true })
+  const [compatibility, setCompatibility] = useState(() => knownMode(media))
   const [menu, open] = useState('')
   const [season, setSeason] = useState(episode.group)
   const [art, setArt] = useState({})
@@ -180,13 +185,26 @@ function PlayerBody({ source, card, backRef, onClose }) {
   function changeFile(chosen) {
     const video = videoRef.current
     if (fileKey(chosen) !== fileKey(file)) {
-      setMedia(createMedia(episode, chosen, card, job, video?.currentTime, !video?.paused))
+      const selected = createMedia(episode, chosen, card, job, playbackTime(video), !video?.paused)
+      setCompatibility(knownMode(selected))
+      setMedia(selected)
       announce(voiceLabel(chosen) + ' · ' + qualityLabel(chosen))
     }
     open('')
   }
   const callbacks = {
     save,
+    rememberMode: () => {
+      if (!compatibility) return
+      compatibleFiles.add(JSON.stringify(media.request))
+      if (compatibleFiles.size > 64) compatibleFiles.delete(compatibleFiles.values().next().value)
+    },
+    switchMode: (reason, offset, autoplay) => {
+      if (!reason) compatibleFiles.delete(JSON.stringify(media.request))
+      setCompatibility(reason)
+      setMedia(current => ({ ...current, offset, autoplay }))
+      open('')
+    },
     ended: () => { if (preferences.auto && next) select(next) },
   }
   const toggleWish = async () => {
@@ -202,6 +220,11 @@ function PlayerBody({ source, card, backRef, onClose }) {
       {card && <button onClick={() => open('voice')}>Озвучка<strong>{voiceLabel(file)}</strong><Icon name="right" /></button>}
       {card && <button onClick={() => open('quality')}>Качество<strong>{qualityLabel(file)}</strong><Icon name="right" /></button>}
       <button onClick={() => open('speed')}>Скорость<strong>{speedLabel(preferences.speed)}</strong><Icon name="right" /></button>
+      <button role="switch" aria-checked={!!compatibility} onClick={() => {
+        const video = videoRef.current
+        callbacks.switchMode(compatibility ? '' : 'manual', video?.readyState ? playbackTime(video) : media.offset,
+          video?.readyState ? !video.paused : true)
+      }}><span>Совместимый режим<small>H.264 и AAC · до 720p</small></span><strong>{compatibility ? 'Вкл.' : 'Выкл.'}</strong></button>
       {series && <button role="switch" aria-checked={preferences.auto} onClick={() => setPreferences(p => ({ ...p, auto: !p.auto }))}>
         Автопереход<strong>{preferences.auto ? 'Вкл.' : 'Выкл.'}</strong></button>}
     </>
@@ -234,7 +257,7 @@ function PlayerBody({ source, card, backRef, onClose }) {
       <PlayerVideo media={media} videoRef={videoRef} callbacks={callbacks} preferences={preferences} wide={wide}
         setWide={setWide} menu={menu} open={open} poster={art[episode.id]?.image || card?.poster}
         title={episodeName || heading} next={next ? () => select(next) : null} auto={preferences.auto}
-        message={message} announce={announce} />
+        message={message} announce={announce} compatibility={compatibility} />
       <div className="kt-details" inert={!!menu}>
         <div className="kt-title">
           <div><h2>{heading}</h2><p>{sub}</p></div>
@@ -247,6 +270,7 @@ function PlayerBody({ source, card, backRef, onClose }) {
             {card && <i data-i="down"><Icon name="down" /></i>}
           </button>)}
         </div>
+        {compatibility && <p className="kt-compatible">Совместимый режим · до 720p</p>}
         {syncError && <p className="kt-warning" role="status">Не удалось сохранить позицию просмотра.</p>}
         {series && <section className="kt-catalog">
           <div className="kt-row"><h3>Серии</h3>

@@ -129,26 +129,49 @@ class PreviewStream:
                 headers['Content-Range'] = f'bytes {start}-{end}/{size}'
             if request.method == 'HEAD':
                 return web.Response(status=status, headers=headers)
-            response = web.StreamResponse(status=status, headers=headers)
-            await response.prepare(request)
-            stream = client.iter_download(message.media, offset=start, request_size=512*1024)
+            # Telegram is most efficient at block boundaries. The browser may seek to any byte.
+            block = 512 * 1024
+            skip = start % block
+            stream = client.iter_download(message.media, offset=start - skip, request_size=block)
             remaining = end-start+1
+            response = None
             try:
                 async for chunk in stream:
-                    data = bytes(chunk[:remaining])
+                    if skip >= len(chunk):
+                        skip -= len(chunk)
+                        continue
+                    data = bytes(chunk[skip:skip+remaining])
+                    skip = 0
+                    if response is None:
+                        # Do not commit a successful HTTP response until we have the first bytes.
+                        if verify:
+                            verify()
+                        response = web.StreamResponse(status=status, headers=headers)
+                        await response.prepare(request)
                     await response.write(data)
                     remaining -= len(data)
                     if remaining == 0:
                         break
+                if response is None:
+                    raise ValueError('Не удалось прочитать файл из Storage.')
                 if remaining:
                     response.force_close()
                     logger.warning('Preview stream ended before the requested range was complete')
                 await response.write_eof()
             except (ConnectionResetError, BrokenPipeError):
+                if response is None:
+                    raise
                 response.force_close()
-            except Exception:
+            except web.HTTPException:
+                raise
+            except Exception as error:
+                if response is None:
+                    raise ValueError('Не удалось получить первые байты видео из Storage.') from error
                 response.force_close()
-                logger.exception('Preview stream interrupted')
+                logger.warning('Preview stream interrupted (%s)', type(error).__name__)
             finally:
-                await stream.close()
+                try:
+                    await stream.close()
+                except Exception as error:
+                    logger.warning('Preview cleanup failed (%s)', type(error).__name__)
             return response

@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { formatTime } from './playerModel'
 import { Control, Icon } from './playerIcons'
+import { clipReader, playbackTime } from './playerClips'
 
 export default function PlayerVideo({ media, videoRef, callbacks, preferences, wide, setWide, menu, open,
-  poster, title, next, auto, message, announce }) {
+  poster, title, next, auto, message, announce, compatibility }) {
   const [playing, setPlaying] = useState(false)
   const [visible, setVisible] = useState(true)
   const [waiting, setWaiting] = useState(true)
@@ -16,6 +17,7 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
   const tap = useRef({})
   const retryAt = useRef(null)
   const flush = useRef(null)
+  const clipSeek = useRef(null)
   const latest = useRef()
   latest.current = { preferences, callbacks }
   const { speed } = preferences
@@ -47,7 +49,10 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
     let renewing = false
     let hasPlayed = false
     let finished = false
-    let recoveryTried = false
+    let switching = false
+    let hls
+    let clips
+    let seekTimer
     let loadingTimer
     retryAt.current = null
     setFailure('')
@@ -57,8 +62,8 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
 
     const save = (ended = false) => {
       if (!currentSession || !initialized || restoring || !hasPlayed || finished || !isFinite(video.duration) || !video.duration) return
-      const elapsed = Math.floor(video.currentTime)
-      const length = Math.ceil(video.duration)
+      const length = Math.ceil(clips?.duration || video.duration)
+      const elapsed = Math.min(length, Math.floor(playbackTime(video)))
       const signature = [currentSession.key, elapsed, ended].join('/')
       if (lastPayload === signature) return
       lastPayload = signature
@@ -73,16 +78,58 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
       for (let i = 0; i < video.buffered.length; i++) {
         if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i)) buffer = video.buffered.end(i)
       }
-      setPos({ time: video.currentTime, duration: video.duration, buffered: buffer })
+      setPos({ time: playbackTime(video), duration: clips?.duration || video.duration, buffered: buffer + (clips?.start || 0) })
       if (!video.paused && Date.now() - lastSave >= 20000) save()
     }
     const fail = text => {
       if (!alive) return
       clearTimeout(loadingTimer)
+      hls?.stopLoad()
+      video.pause()
       setFailure(text)
       setWaiting(false)
       setPlaying(false)
       setVisible(true)
+    }
+    const recover = reason => {
+      if (!alive || switching) return
+      clearTimeout(loadingTimer)
+      if (compatibility) {
+        fail(reason === 'timeout' ? 'Загрузка заняла слишком много времени. Проверьте соединение и повторите попытку.' :
+          'Не удалось воспроизвести видео в совместимом режиме. Попробуйте другую версию или скачайте файл.')
+        return
+      }
+      switching = true
+      const position = initialized && !restoring ? video.currentTime : target
+      latest.current.callbacks.switchMode(reason, position, resume)
+    }
+    const play = () => {
+      video.playbackRate = latest.current.preferences.speed
+      if (resume) {
+        video.play().catch(error => {
+          if (alive && error.name === 'NotAllowedError') {
+            clearTimeout(loadingTimer)
+            setPlaying(false)
+            setWaiting(false)
+            setVisible(true)
+          }
+        })
+      } else if (!hls) video.load()
+    }
+    const loadClip = position => {
+      initialized = false
+      setWaiting(true)
+      video.pause()
+      try {
+        const url = clips.open(position)
+        if (!alive || !url) return
+        target = Math.max(0, position - clips.start)
+        clearTimeout(loadingTimer)
+        loadingTimer = setTimeout(() => { if (!initialized) recover('timeout') }, 55000)
+        video.dataset.clipStart = String(clips.start)
+        video.src = url
+        play()
+      } catch (e) { fail(e.message) }
     }
     const request = async () => {
       clearTimeout(loadingTimer)
@@ -94,44 +141,47 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
         initialized = false
         sequence = 0
         target = target ?? session.elapsed
-        video.src = session.url
-        loadingTimer = setTimeout(() => {
-          if (!alive || initialized || document.hidden) return
-          if (!recoveryTried) {
-            recoveryTried = true
-            request()
+        if (compatibility) {
+          const stream = await api.compatible(session.key, compatibility, controller.signal)
+          if (!alive) return
+          if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            video.src = stream.url
           } else {
-            video.pause()
-            fail('Видео долго загружается. Проверьте соединение и повторите попытку.')
-          }
-        }, 12000)
-        video.playbackRate = latest.current.preferences.speed
-        if (resume) {
-          video.play().catch(error => {
-            if (alive && error.name === 'NotAllowedError') {
-              clearTimeout(loadingTimer)
-              setPlaying(false)
-              setWaiting(false)
-              setVisible(true)
+            const { default: Hls } = await import('hls.js/light')
+            if (!alive) return
+            if (!Hls.isSupported()) {
+              clips = clipReader(stream, controller.signal)
+              clipSeek.current = value => {
+                clearTimeout(seekTimer)
+                if (initialized && value >= clips.start && value < clips.next) video.currentTime = value - clips.start
+                else seekTimer = setTimeout(() => loadClip(value), 160)
+              }
+              return loadClip(target || 0)
             }
-          })
-        } else video.load()
+            hls = new Hls({ enableWorker: false, startPosition: target || 0,
+              maxBufferLength: 15, maxMaxBufferLength: 24, backBufferLength: 12 })
+            hls.on(Hls.Events.ERROR, (_, error) => {
+              if (error.fatal) recover('network')
+            })
+            hls.loadSource(stream.url)
+            hls.attachMedia(video)
+          }
+        } else video.src = session.url
+        loadingTimer = setTimeout(() => {
+          if (alive && !initialized && !document.hidden) recover('timeout')
+        }, compatibility ? 55000 : 25000)
+        play()
       } catch (e) { fail(e.message) } finally { renewing = false }
     }
     const onError = () => {
       if (!alive || renewing) return
-      if (video.error?.code !== 3 && !recoveryTried) {
-        recoveryTried = true
-        if (initialized) target = video.currentTime || target
-        setWaiting(true)
-        request()
-      } else fail('Не удалось воспроизвести файл. Попробуйте другое качество или скачайте видео.')
+      recover(video.error?.code === 3 ? 'decode' : video.error?.code === 4 ? 'format' : 'network')
     }
     const onMeta = () => {
-      if (!currentSession) return
+      if (!currentSession || initialized || !Number.isFinite(video.duration) || video.duration <= 0) return
       clearTimeout(loadingTimer)
       if (video.paused) setWaiting(false)
-      restoring = target > 0 && target < video.duration - 1
+      restoring = target > 0 && target < video.duration - (clips ? 0 : 1)
       if (restoring) video.currentTime = target
       video.playbackRate = latest.current.preferences.speed
       initialized = true
@@ -140,6 +190,10 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
       update()
     }
     const onPlaying = () => {
+      // Some WebViews accept the audio track even when they cannot decode a single video frame.
+      if (!video.videoWidth && video.readyState >= 2 && !compatibility) { recover('decode'); return }
+      clips?.prefetch()
+      latest.current.callbacks.rememberMode()
       hasPlayed = true
       resume = true
       finished = false
@@ -150,9 +204,14 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
     }
     const onPause = () => {
       setPlaying(false)
-      if (!video.ended && !video.error && !renewing) { resume = false; save() }
+      if (initialized && !video.ended && !video.error && !renewing) { resume = false; save() }
     }
     const onEnd = () => {
+      if (clips && clips.next < clips.duration) {
+        resume = true
+        loadClip(clips.next)
+        return
+      }
       save(true)
       finished = true
       setPlaying(false)
@@ -163,7 +222,8 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
       if (document.hidden) { save(); video.pause() }
     }
     const events = {
-      loadedmetadata: onMeta, timeupdate: update, progress: update, playing: onPlaying, pause: onPause,
+      loadedmetadata: onMeta, durationchange: () => { if (video.readyState >= 1) onMeta() },
+      timeupdate: update, progress: update, playing: onPlaying, pause: onPause,
       ended: onEnd, error: onError, waiting: () => setWaiting(true), canplay: () => setWaiting(false),
       seeked: () => {
         // WebKit can complete its first seek at zero while loading a replacement file.
@@ -184,18 +244,22 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
     return () => {
       save()
       alive = false
+      clearTimeout(seekTimer)
       clearTimeout(loadingTimer)
       flush.current = null
+      clipSeek.current = null
       clearTimeout(tap.current.timer)
       controller.abort()
       document.removeEventListener('visibilitychange', onBackground)
       window.removeEventListener('pagehide', pageHide)
       Object.entries(events).forEach(([name, fn]) => video.removeEventListener(name, fn))
       video.pause()
+      hls?.destroy()
+      delete video.dataset.clipStart
       video.removeAttribute('src')
       video.load()
     }
-  }, [media, attempt, videoRef])
+  }, [media, attempt, videoRef, compatibility])
 
   const toggle = () => {
     const v = videoRef.current
@@ -207,12 +271,14 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
   const seek = t => {
     const v = videoRef.current
     if (duration) {
-      v.currentTime = Math.max(0, Math.min(t, duration))
-      setPos(prev => ({ ...prev, time: v.currentTime }))
+      const value = Math.max(0, Math.min(t, duration))
+      if (clipSeek.current) clipSeek.current(value)
+      else v.currentTime = value
+      setPos(prev => ({ ...prev, time: value }))
     }
     show()
   }
-  const jump = n => { seek(videoRef.current.currentTime + n); announce((n > 0 ? '+' : '−') + Math.abs(n) + ' с') }
+  const jump = n => { seek((clipSeek.current ? time : playbackTime(videoRef.current)) + n); announce((n > 0 ? '+' : '−') + Math.abs(n) + ' с') }
   const surface = event => {
     if (!event.detail) { show(); return }
     const bounds = event.currentTarget.getBoundingClientRect()
@@ -254,6 +320,7 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
             <Control className="kt-play" icon={playing ? 'pause' : 'play'} label={playing ? 'Пауза' : 'Воспроизвести'} onClick={toggle} />}
           <Control icon="replay" className="kt-ten" data-do="forward" label="Вперёд на 10 секунд" onClick={() => jump(10)}><b>10</b></Control>
         </div>}
+        {!failure && compatibility && waiting && !duration && <span className="kt-mode-loading">Подготовка видео…</span>}
         <div className="kt-bottom">
           <div className="kt-timeline">
             <div className="kt-track" style={{ '--buffer': (duration ? 100 * buffered / duration : 0) + '%',
@@ -280,6 +347,7 @@ export default function PlayerVideo({ media, videoRef, callbacks, preferences, w
           retryAt.current = time || media.offset
           setAttempt(n => n + 1)
         }}>Повторить</button>
+        {compatibility && <button onClick={() => callbacks.switchMode('', time || media.offset, true)}>Открыть оригинал</button>}
         {wide && <button onClick={() => setWide(false)}>К плееру</button>}
       </div>}
       {!failure && !visible && next && duration > 0 && duration - time <= 15 &&

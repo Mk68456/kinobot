@@ -8,6 +8,8 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     KINOTIME_APP_ROOT=/opt/kinotime \
     DATA_DIR=/app/data \
     BOTHOST_LOCAL_API=0
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/kinotime
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project

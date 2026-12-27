@@ -12,7 +12,7 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/l
     && cmake --build build --target install --parallel 1
 
 FROM python:3.11-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 zlib1g \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 zlib1g ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home bot
 RUN pip install --no-cache-dir uv==0.11.32

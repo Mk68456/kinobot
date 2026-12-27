@@ -52,7 +52,7 @@ async def errors(request, handler):
         headers.pop("X-Frame-Options")
         headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: https:; connect-src 'self'; "
+            "img-src 'self' data: blob: https:; connect-src 'self'; media-src 'self' blob:; "
             + "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org; "
             + "base-uri 'none'; form-action 'self'"
         )
